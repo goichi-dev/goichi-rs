@@ -31,11 +31,14 @@ already trusts. goichi-rs adds the layer on top.
 - Middleware as plain `async fn(Context, Next)`, on the app, on route groups
   and on single routes. App middleware also sees `404`, `405` and `OPTIONS`
   answers, and errors and panics are already responses when they reach it.
+- Built-in middleware: `Jwt` (HMAC only, `exp` required, `no_auth` routes
+  exempt), `Cors` (no origin allowed until listed; preflight answered before
+  auth), `RequestId` and `Logger`.
 
 ## Planned
 
-Following goichi: built-in middleware (CORS, logging, request ID, rate
-limiting, JWT) that every protocol shares, WebSocket, OpenAPI generated from routes,
+Following goichi: more built-in middleware (rate limiting, timeout,
+compression), WebSocket, OpenAPI generated from routes,
 gRPC/ConnectRPC, GraphQL, MQTT, MCP, and an HTTP/TCP reverse proxy.
 
 ## Install
@@ -145,6 +148,48 @@ api.get("/health", health).no_auth();       // api_key lets it through
 
 Middleware runs outside-in: app, then group, then sub-group, then route. See
 [`examples/middleware.rs`](examples/middleware.rs) for the full program.
+
+## Built-in middleware
+
+```rust
+use goichi::middleware::{Claims, Cors, Jwt, Logger, RequestId};
+
+let mut app = App::new();
+app.wrap(RequestId::new())
+    .wrap(Logger::new())
+    .wrap(Cors::new().allow_origins(["http://localhost:5173"]))
+    .wrap(Jwt::new(SECRET));                // SECRET: at least 32 bytes
+
+app.post("/login", login).no_auth();        // issues Jwt::new(SECRET).sign(...)
+app.get("/me", me);                         // c.get::<Claims>() holds the token's claims
+```
+
+```text
+$ curl -i localhost:3000/me
+HTTP/1.1 401 Unauthorized
+www-authenticate: Bearer
+{"error":"missing bearer token"}
+
+$ curl -H "Authorization: Bearer $TOKEN" localhost:3000/me
+{"user":"ichi"}
+```
+
+```text
+[goichi] GET    /me                            401  46µs  4e03b50d9eb4c18c028ee40200a17b94
+[goichi] POST   /login                         200  229µs  866cac3789d43e48633553712a85d648
+```
+
+- **`Jwt`** accepts one HMAC algorithm (HS256 by default, HS384, HS512) and
+  rejects `alg: none` and any other algorithm. Tokens need an `exp` in the
+  future; `nbf` is honoured. Requests that match no route need a token too, so
+  anonymous callers cannot probe which paths exist.
+- **`Cors`** allows no origin until you list one, refuses `"*"` together with
+  credentials, and answers preflight requests itself, so register it before
+  `Jwt`.
+- **`RequestId`** keeps a client's `X-Request-ID` only when it is short and
+  plain; anything else is replaced, so it cannot inject text into logs.
+
+The full program is [`examples/auth.rs`](examples/auth.rs).
 
 ## Routing options
 

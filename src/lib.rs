@@ -26,6 +26,7 @@ mod app;
 mod chain;
 mod context;
 mod error;
+pub mod middleware;
 mod route;
 mod router;
 

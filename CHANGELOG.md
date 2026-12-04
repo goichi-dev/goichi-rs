@@ -16,6 +16,11 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `Group::group` give a path prefix with middleware of its own; `Route::wrap`
   adds middleware to one route. `Next::run` returns the response with errors
   and panics already converted, so outer middleware sees the real status.
+- Built-in middleware in `goichi::middleware`: `Jwt` (HS256/384/512 bearer
+  tokens, `exp` required, `Claims` on the context, `Jwt::sign` to issue),
+  `Cors` (no origins by default, preflight answered before auth, `"*"` with
+  credentials refused), `RequestId` (validated or generated `X-Request-ID`)
+  and `Logger`.
 - `Route::no_auth`, and `Context::route` to read the matched route's pattern,
   method and `no_auth` flag from middleware.
 - `Context::set` / `Context::get` to pass typed values from middleware to the
