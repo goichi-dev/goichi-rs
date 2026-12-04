@@ -26,6 +26,9 @@ const SECURITY_HEADERS: [(&str, &str); 4] = [
     ("x-xss-protection", "0"),
 ];
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RemoteAddr(pub std::net::SocketAddr);
+
 /// How paths are matched against routes.
 #[derive(Clone, Debug, Default)]
 pub struct RoutingConfig {
@@ -221,6 +224,23 @@ macro_rules! registration {
                 Route { parent: self, id }.hide_doc()
             }
 
+            /// Forwards every request under `prefix` (the prefix itself
+            /// included) to `proxy`'s upstreams, behind the app's middleware.
+            /// Left out of the API reference.
+            #[cfg(feature = "proxy")]
+            pub fn proxy(&mut self, prefix: &str, proxy: crate::proxy::Proxy) -> Route<'_, Self> {
+                let prefix = prefix.trim_end_matches('/');
+                let exact = if prefix.is_empty() { "/" } else { prefix };
+                let id = self.add(None, exact, proxy.handler());
+                Route {
+                    parent: &mut *self,
+                    id,
+                }
+                .hide_doc();
+                let id = self.add(None, &format!("{prefix}/*rest"), proxy.handler());
+                Route { parent: self, id }.hide_doc()
+            }
+
             /// Serves a tonic gRPC service at `/<package.Service>/*`, behind the
             /// app's middleware. Errors raised before the service runs (a
             /// rejected token, a missing route) reach gRPC clients as gRPC
@@ -391,9 +411,9 @@ impl App {
         let shutdown = tokio::signal::ctrl_c();
         tokio::pin!(shutdown);
         loop {
-            let stream = tokio::select! {
+            let (stream, peer) = tokio::select! {
                 accepted = listener.accept() => match accepted {
-                    Ok((stream, _)) => stream,
+                    Ok(accepted) => accepted,
                     Err(err) => {
                         eprintln!("goichi: accept failed: {err}");
                         continue;
@@ -404,7 +424,8 @@ impl App {
             let _ = stream.set_nodelay(true);
             let server = server.clone();
             tokio::spawn(async move {
-                let service = service_fn(move |req| {
+                let service = service_fn(move |mut req: Request<Incoming>| {
+                    req.extensions_mut().insert(RemoteAddr(peer));
                     let server = server.clone();
                     async move { Ok::<_, Infallible>(server.handle(req).await) }
                 });

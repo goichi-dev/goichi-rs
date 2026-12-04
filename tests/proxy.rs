@@ -1,0 +1,162 @@
+mod common;
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use common::{send, start};
+use futures_util::{SinkExt, StreamExt};
+use goichi::proxy::{Balance, HealthCheck, Proxy, Target};
+use goichi::ws::{Message, WebSocket};
+use goichi::{App, Context};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::connect_async;
+
+async fn upstream(name: &'static str) -> SocketAddr {
+    async fn ws_echo(_: Context, mut ws: WebSocket) {
+        while let Some(Ok(Message::Text(text))) = ws.recv().await {
+            if ws.send(format!("upstream: {text}")).await.is_err() {
+                return;
+            }
+        }
+    }
+    let mut app = App::new();
+    app.ws("/v1/socket", ws_echo);
+    app.any("/*path", move |mut c: Context| async move {
+        let body = c.body().await?;
+        let line = format!(
+            "{name} {} {} q={} xff={} xfh={} body={}",
+            c.method(),
+            c.path(),
+            c.query("q").unwrap_or_default(),
+            c.header("x-forwarded-for").unwrap_or_default(),
+            c.header("x-forwarded-host").unwrap_or_default(),
+            String::from_utf8_lossy(&body),
+        );
+        c.text(line)
+    });
+    start(app).await
+}
+
+async fn dead() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    listener.local_addr().unwrap()
+}
+
+async fn front(proxy: Proxy) -> SocketAddr {
+    let mut app = App::new();
+    app.proxy("/api", proxy);
+    app.get("/local", |c: Context| async move { c.text("local") });
+    start(app).await
+}
+
+fn url(addr: SocketAddr) -> String {
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn forwards_and_balances_round_robin() {
+    let (a, b) = (upstream("a").await, upstream("b").await);
+    let addr = front(
+        Proxy::builder([url(a), url(b)])
+            .strip_prefix("/api")
+            .add_prefix("/v1")
+            .build(),
+    )
+    .await;
+
+    let first = send(addr, "GET", "/api/users?q=x", &[]).await;
+    assert_eq!(first.status, 200);
+    assert!(
+        first
+            .body
+            .ends_with("GET /v1/users q=x xff=127.0.0.1 xfh=test body="),
+        "{}",
+        first.body
+    );
+    let second = send(addr, "GET", "/api/users", &[]).await;
+    assert_ne!(first.body[..1], second.body[..1]);
+    assert_eq!(send(addr, "GET", "/local", &[]).await.body, "local");
+    assert!(
+        send(addr, "GET", "/api", &[])
+            .await
+            .body
+            .contains("GET /v1 ")
+    );
+}
+
+#[tokio::test]
+async fn streams_request_bodies() {
+    let a = upstream("a").await;
+    let addr = front(Proxy::builder([url(a)]).build()).await;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"POST /api/echo HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: 5\r\n\r\nhello")
+        .await
+        .unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).await.unwrap();
+    assert!(
+        raw.ends_with("POST /api/echo q= xff=127.0.0.1 xfh=t body=hello"),
+        "{raw}"
+    );
+}
+
+#[tokio::test]
+async fn retries_skip_a_dead_target_and_report_bad_gateway() {
+    let (live, down) = (upstream("live").await, dead().await);
+    let addr = front(Proxy::builder([url(down), url(live)]).retries(1).build()).await;
+    for _ in 0..4 {
+        let res = send(addr, "GET", "/api/x", &[]).await;
+        assert!(res.body.starts_with("live "), "{}", res.body);
+    }
+
+    let addr = front(Proxy::builder([url(down)]).build()).await;
+    let res = send(addr, "GET", "/api/x", &[]).await;
+    assert_eq!(
+        (res.status, res.body.as_str()),
+        (502, r#"{"error":"bad gateway"}"#)
+    );
+}
+
+#[tokio::test]
+async fn health_checks_take_a_dead_target_out() {
+    let (live, down) = (upstream("live").await, dead().await);
+    let check = HealthCheck::new("/health")
+        .interval(Duration::from_millis(30))
+        .fail_threshold(1);
+    let proxy = Proxy::builder([Target::new(url(down)), Target::new(url(live))])
+        .balance(Balance::RoundRobin)
+        .health_check(check)
+        .build();
+    let addr = front(proxy).await;
+    let _ = send(addr, "GET", "/api/warmup", &[]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for _ in 0..4 {
+        assert!(
+            send(addr, "GET", "/api/x", &[])
+                .await
+                .body
+                .starts_with("live ")
+        );
+    }
+}
+
+#[tokio::test]
+async fn passes_websockets_through() {
+    let a = upstream("a").await;
+    let addr = front(
+        Proxy::builder([url(a)])
+            .strip_prefix("/api")
+            .add_prefix("/v1")
+            .build(),
+    )
+    .await;
+    let (mut socket, res) = connect_async(format!("ws://{addr}/api/socket"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 101);
+    socket.send(Message::text("hi")).await.unwrap();
+    let reply = socket.next().await.unwrap().unwrap();
+    assert_eq!(reply.into_text().unwrap(), "upstream: hi");
+}

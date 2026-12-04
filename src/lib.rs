@@ -32,6 +32,8 @@ mod error;
 mod graphql;
 pub mod middleware;
 mod mount;
+#[cfg(feature = "proxy")]
+pub mod proxy;
 mod route;
 mod router;
 pub mod ws;

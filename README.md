@@ -36,6 +36,9 @@ already trusts. goichi-rs adds the layer on top.
   auth), `RequestId` and `Logger`.
 - Streaming response bodies, and `app.mount(prefix, service)` for any `tower`
   service behind the same middleware.
+- Reverse proxy (feature `proxy`): `app.proxy("/api", proxy)` with round
+  robin, random, least-connection or IP-hash balancing, weights, health
+  checks, retries and WebSocket passthrough.
 - MCP (feature `mcp`): `app.mcp("/mcp", factory)` serves a Model Context
   Protocol server (rmcp, Streamable HTTP) behind the same middleware.
 - GraphQL (feature `graphql`): `app.graphql("/graphql", schema)` with
@@ -50,8 +53,8 @@ already trusts. goichi-rs adds the layer on top.
 ## Planned
 
 Following goichi: more built-in middleware (rate limiting, timeout,
-compression), ConnectRPC, GraphQL subscriptions, MQTT, and an HTTP/TCP
-reverse proxy.
+compression), ConnectRPC, GraphQL subscriptions, MQTT, a TCP (layer 4)
+proxy, and HTTPS upstreams for the HTTP proxy.
 
 ## Install
 
@@ -251,6 +254,33 @@ app.graphql("/graphql", Schema::new(Query, EmptyMutation, EmptySubscription));
 
 `POST /graphql` runs behind the middleware like any route; `GET /graphql`
 opens the GraphiQL explorer. See [`examples/graphql.rs`](examples/graphql.rs).
+
+## Reverse proxy
+
+```rust
+use goichi::proxy::{Balance, HealthCheck, Proxy, Target};
+
+let users = Proxy::builder([
+        Target::new("http://10.0.0.5:8080"),
+        Target::new("http://10.0.0.6:8080").weight(2),
+    ])
+    .balance(Balance::LeastConn)
+    .strip_prefix("/api")
+    .health_check(HealthCheck::new("/health"))
+    .retries(1)
+    .build();
+
+let mut app = App::new();
+app.wrap(Jwt::new(SECRET));
+app.proxy("/api", users);                  // /api and everything under it
+```
+
+The proxy runs behind the app's middleware, so the upstreams sit behind the
+same `Jwt`, `Cors` and logging. It sets `X-Forwarded-For`, `X-Real-IP`,
+`X-Forwarded-Host` and `X-Forwarded-Proto`, drops hop-by-hop headers, streams
+bodies both ways and passes WebSocket upgrades through. Requests without a
+body are retried on another target; an unreachable upstream gives `502`, a
+slow one `504`. Upstreams are plain HTTP for now.
 
 ## MCP
 
