@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::{send, start};
 use futures_util::{SinkExt, StreamExt};
-use goichi::proxy::{Balance, HealthCheck, Proxy, Target};
+use goichi::proxy::{Balance, HealthCheck, Proxy, Target, TcpProxy};
 use goichi::ws::{Message, WebSocket};
 use goichi::{App, Context};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -159,4 +159,66 @@ async fn passes_websockets_through() {
     socket.send(Message::text("hi")).await.unwrap();
     let reply = socket.next().await.unwrap().unwrap();
     assert_eq!(reply.into_text().unwrap(), "upstream: hi");
+}
+
+async fn tcp_upstream(name: &'static str) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 64];
+                while let Ok(n) = socket.read(&mut buf).await {
+                    if n == 0 {
+                        return;
+                    }
+                    let reply = format!("{name}:{}", String::from_utf8_lossy(&buf[..n]));
+                    if socket.write_all(reply.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+async fn tcp_front(proxy: TcpProxy) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(proxy.serve(listener));
+    addr
+}
+
+async fn exchange(addr: SocketAddr, message: &str) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(message.as_bytes()).await.unwrap();
+    let mut buf = [0u8; 64];
+    let n = stream.read(&mut buf).await.unwrap();
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+#[tokio::test]
+async fn tcp_proxy_pipes_and_balances() {
+    let (a, b) = (tcp_upstream("a").await, tcp_upstream("b").await);
+    let addr = tcp_front(TcpProxy::builder([a.to_string(), b.to_string()]).build()).await;
+    let first = exchange(addr, "ping").await;
+    let second = exchange(addr, "ping").await;
+    let mut seen = [first, second];
+    seen.sort();
+    assert_eq!(seen, ["a:ping", "b:ping"]);
+}
+
+#[tokio::test]
+async fn tcp_proxy_retries_past_a_dead_target() {
+    let (live, down) = (tcp_upstream("live").await, dead().await);
+    let proxy = TcpProxy::builder([down.to_string(), live.to_string()])
+        .retries(1)
+        .connect_timeout(Duration::from_secs(5))
+        .build();
+    let addr = tcp_front(proxy).await;
+    for _ in 0..3 {
+        assert_eq!(exchange(addr, "x").await, "live:x");
+    }
 }

@@ -25,6 +25,9 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `Balance::{RoundRobin, Random, LeastConn, IpHash}`, weighted `Target`s,
   background `HealthCheck`s, retries for bodiless requests, path rewriting,
   forwarding headers, streamed bodies and WebSocket passthrough.
+- `proxy::TcpProxy`: a layer-4 proxy that pipes TCP connections to
+  upstreams with the same balancing, retries on connect failure and
+  connect-probe health checks.
 - `Context::remote_addr` and `Context::uri`.
 - MCP (feature `mcp`): `App::mcp(path, factory)` serves an rmcp server
   handler over Streamable HTTP behind the middleware chain; tools read
