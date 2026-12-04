@@ -1,0 +1,147 @@
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper::header::{CONTENT_TYPE, HeaderValue};
+use hyper::http::request::Parts;
+use hyper::{HeaderMap, Method, Request, StatusCode};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::{Error, Response, Result};
+
+const JSON: &str = "application/json";
+const TEXT: &str = "text/plain; charset=utf-8";
+
+/// The request a handler receives, plus helpers to build its response.
+pub struct Context {
+    parts: Parts,
+    body: Option<Incoming>,
+    params: Vec<(String, String)>,
+    body_limit: usize,
+}
+
+impl Context {
+    pub(crate) fn new(
+        req: Request<Incoming>,
+        params: Vec<(String, String)>,
+        body_limit: usize,
+    ) -> Self {
+        let (parts, body) = req.into_parts();
+        Self {
+            parts,
+            body: Some(body),
+            params,
+            body_limit,
+        }
+    }
+
+    /// The request method.
+    pub fn method(&self) -> &Method {
+        &self.parts.method
+    }
+
+    /// The request path, as sent by the client.
+    pub fn path(&self) -> &str {
+        self.parts.uri.path()
+    }
+
+    /// The request headers.
+    pub fn headers(&self) -> &HeaderMap {
+        &self.parts.headers
+    }
+
+    /// A request header as text, if present and valid.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.parts.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    /// A route parameter, such as `id` in `/users/:id`, percent-decoded.
+    /// When a route uses the same name twice, the last value wins.
+    pub fn param(&self, name: &str) -> Option<String> {
+        self.params
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    }
+
+    /// Reads the whole request body. The body can be read only once; it is
+    /// capped at the configured body limit.
+    pub async fn body(&mut self) -> Result<Bytes> {
+        let body = self
+            .body
+            .take()
+            .ok_or_else(|| Error::internal("request body already read"))?;
+        match Limited::new(body, self.body_limit).collect().await {
+            Ok(collected) => Ok(collected.to_bytes()),
+            Err(err) if err.is::<http_body_util::LengthLimitError>() => Err(Error::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request body too large",
+            )),
+            Err(_) => Err(Error::bad_request("could not read request body")),
+        }
+    }
+
+    /// Reads the request body as JSON into `T`.
+    pub async fn bind_json<T: DeserializeOwned>(&mut self) -> Result<T> {
+        let bytes = self.body().await?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::bad_request("invalid JSON body"))
+    }
+
+    /// Starts a response with the given status.
+    pub fn status(&self, status: StatusCode) -> Reply {
+        Reply { status }
+    }
+
+    /// A `200 OK` JSON response.
+    pub fn json<T: Serialize + ?Sized>(&self, value: &T) -> Result<Response> {
+        self.status(StatusCode::OK).json(value)
+    }
+
+    /// A `200 OK` plain-text response.
+    pub fn text(&self, body: impl Into<String>) -> Result<Response> {
+        self.status(StatusCode::OK).text(body)
+    }
+
+    /// A `204 No Content` response.
+    pub fn no_content(&self) -> Result<Response> {
+        Ok(empty(StatusCode::NO_CONTENT))
+    }
+}
+
+/// A response whose status is set and whose body is still to come.
+pub struct Reply {
+    status: StatusCode,
+}
+
+impl Reply {
+    /// Finishes the response with a JSON body.
+    pub fn json<T: Serialize + ?Sized>(self, value: &T) -> Result<Response> {
+        let body = serde_json::to_vec(value)?;
+        Ok(with_body(self.status, JSON, body.into()))
+    }
+
+    /// Finishes the response with a plain-text body.
+    pub fn text(self, body: impl Into<String>) -> Result<Response> {
+        Ok(with_body(self.status, TEXT, body.into().into()))
+    }
+}
+
+pub(crate) fn with_body(status: StatusCode, content_type: &'static str, body: Bytes) -> Response {
+    let mut res = Response::new(Full::new(body));
+    *res.status_mut() = status;
+    res.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    res
+}
+
+pub(crate) fn empty(status: StatusCode) -> Response {
+    let mut res = Response::new(Full::new(Bytes::new()));
+    *res.status_mut() = status;
+    res
+}
+
+pub(crate) fn json_error(status: StatusCode, message: &str) -> Response {
+    let body = serde_json::to_vec(&serde_json::json!({ "error": message })).unwrap_or_default();
+    with_body(status, JSON, body.into())
+}

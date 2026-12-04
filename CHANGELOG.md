@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+While the version is `0.0.x`, any release may contain breaking changes.
+
+## [Unreleased]
+
+### Added
+
+- `App` with `get`, `post`, `put`, `patch`, `delete` and `route`, served on
+  hyper with HTTP/1.1 and HTTP/2 on one port.
+- Router with `:name` parameters and a trailing `*name` catch-all; static beats
+  parameter beats catch-all. Trailing slashes and the case of literal segments
+  are ignored by default (`RoutingConfig`). Parameter values are percent-decoded.
+- Automatic `OPTIONS`, `405` with an `Allow` header, and `HEAD` served from `GET`.
+- `Context` with `param`, `header`, `body` (capped by `Config::body_limit`),
+  `bind_json`, and `json` / `text` / `status(...)` responses.
+- `Error` type: `4xx` messages reach the client, other errors are logged and
+  answered generically. Panicking handlers return `500` and the server keeps
+  running. Security headers on every response.
