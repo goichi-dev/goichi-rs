@@ -2,7 +2,7 @@
 name = "goichi"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Experimental batteries-included web framework on hyper and tokio, after the Go framework goichi"
 license = "MIT"
 repository = "https://github.com/goichi-dev/goichi-rs"
@@ -12,6 +12,7 @@ categories = ["web-programming::http-server", "network-programming"]
 exclude = [".github/", ".claude/"]
 
 [dependencies]
+async-graphql = { version = "7.2.1", default-features = false, optional = true, features = ["graphiql"] }
 base64 = "0.23.1"
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
@@ -31,6 +32,7 @@ tonic = { version = "0.14.9", default-features = false, optional = true }
 tower-service = "0.3.3"
 
 [dev-dependencies]
+async-graphql = "7.2.1"
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 http-body-util = "0.1.5"
@@ -44,6 +46,7 @@ tonic-prost = "0.14.9"
 tower-service = "0.3.3"
 
 [features]
+graphql = ["dep:async-graphql"]
 grpc = ["dep:tonic"]
 
 [[test]]
@@ -53,6 +56,14 @@ required-features = ["grpc"]
 [[example]]
 name = "grpc"
 required-features = ["grpc"]
+
+[[test]]
+name = "graphql"
+required-features = ["graphql"]
+
+[[example]]
+name = "graphql"
+required-features = ["graphql"]
 
 [package.metadata.docs.rs]
 all-features = true

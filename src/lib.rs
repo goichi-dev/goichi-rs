@@ -28,6 +28,8 @@ mod chain;
 mod context;
 mod docs;
 mod error;
+#[cfg(feature = "graphql")]
+mod graphql;
 pub mod middleware;
 mod mount;
 mod route;

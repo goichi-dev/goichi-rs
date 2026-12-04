@@ -36,6 +36,8 @@ already trusts. goichi-rs adds the layer on top.
   auth), `RequestId` and `Logger`.
 - Streaming response bodies, and `app.mount(prefix, service)` for any `tower`
   service behind the same middleware.
+- GraphQL (feature `graphql`): `app.graphql("/graphql", schema)` with
+  async-graphql; resolvers read the verified `Claims` from the context.
 - gRPC (feature `grpc`): `app.grpc(tonic_service)` behind the same
   middleware; a rejected token reaches the client as `UNAUTHENTICATED`.
 - WebSocket routes (`app.ws`) that go through the same middleware as REST, so
@@ -46,7 +48,7 @@ already trusts. goichi-rs adds the layer on top.
 ## Planned
 
 Following goichi: more built-in middleware (rate limiting, timeout,
-compression), ConnectRPC, GraphQL, MQTT, MCP, and an HTTP/TCP
+compression), ConnectRPC, GraphQL subscriptions, MQTT, MCP, and an HTTP/TCP
 reverse proxy.
 
 ## Install
@@ -58,7 +60,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde_json = "1"
 ```
 
-Requires Rust 1.88 or later.
+Requires Rust 1.89 or later.
 
 ## Quick start
 
@@ -223,6 +225,30 @@ The upgrade request runs through the app's middleware like any other route:
 without a valid token the client gets `401` and no socket. A plain `GET` gets
 `426 Upgrade Required`. Messages are capped at 16 MiB. The full program is
 [`examples/ws.rs`](examples/ws.rs).
+
+## GraphQL
+
+Enable the `graphql` feature and hand `app.graphql` an async-graphql schema:
+
+```rust
+use async_graphql::{Context, EmptyMutation, EmptySubscription, Object, Schema};
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn me(&self, ctx: &Context<'_>) -> Option<String> {
+        ctx.data_opt::<Claims>().and_then(Claims::subject).map(str::to_owned)
+    }
+}
+
+let mut app = App::new();
+app.wrap(Jwt::new(SECRET));
+app.graphql("/graphql", Schema::new(Query, EmptyMutation, EmptySubscription));
+```
+
+`POST /graphql` runs behind the middleware like any route; `GET /graphql`
+opens the GraphiQL explorer. See [`examples/graphql.rs`](examples/graphql.rs).
 
 ## gRPC
 

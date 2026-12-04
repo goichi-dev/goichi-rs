@@ -10,6 +10,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Changed
 
+- The minimum Rust version is now 1.89, which `async-graphql` 7.2 requires.
+
 - **Breaking:** `Body` is now a boxed streaming body instead of
   `Full<Bytes>`, so responses can stream and carry trailers (needed for gRPC
   and proxying). Build one with `Body::from(..)` or `Body::new(any_body)`.
@@ -18,6 +20,11 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- GraphQL (feature `graphql`): `App::graphql(path, schema)` executes
+  `POST path` (JSON only, so HTML forms cannot post queries cross-site)
+  behind the middleware chain and serves the GraphiQL explorer at `GET path`
+  without auth. `Claims` and `RequestIdValue` are added to the request data
+  for resolvers.
 - gRPC (feature `grpc`): `App::grpc` / `Group::grpc` serve a tonic service at
   `/<package.Service>/*` behind the middleware chain. For gRPC requests, an
   error answered before the service runs becomes a trailers-only gRPC status
