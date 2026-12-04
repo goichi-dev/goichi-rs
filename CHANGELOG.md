@@ -18,6 +18,11 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- gRPC (feature `grpc`): `App::grpc` / `Group::grpc` serve a tonic service at
+  `/<package.Service>/*` behind the middleware chain. For gRPC requests, an
+  error answered before the service runs becomes a trailers-only gRPC status
+  (`401` -> `UNAUTHENTICATED`, `403` -> `PERMISSION_DENIED`, `404` ->
+  `UNIMPLEMENTED`, ...).
 - `App::mount` / `Group::mount` serve a `tower` service (a tonic server,
   another router) under a prefix, behind the app's middleware, with the full
   path and the middleware's extensions intact.

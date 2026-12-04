@@ -36,6 +36,8 @@ already trusts. goichi-rs adds the layer on top.
   auth), `RequestId` and `Logger`.
 - Streaming response bodies, and `app.mount(prefix, service)` for any `tower`
   service behind the same middleware.
+- gRPC (feature `grpc`): `app.grpc(tonic_service)` behind the same
+  middleware; a rejected token reaches the client as `UNAUTHENTICATED`.
 - WebSocket routes (`app.ws`) that go through the same middleware as REST, so
   one `Jwt` protects both; browsers can pass the token as a query parameter.
 - API reference generated from the routes: an OpenAPI 3 document at
@@ -44,7 +46,7 @@ already trusts. goichi-rs adds the layer on top.
 ## Planned
 
 Following goichi: more built-in middleware (rate limiting, timeout,
-compression), gRPC/ConnectRPC, GraphQL, MQTT, MCP, and an HTTP/TCP
+compression), ConnectRPC, GraphQL, MQTT, MCP, and an HTTP/TCP
 reverse proxy.
 
 ## Install
@@ -221,6 +223,29 @@ The upgrade request runs through the app's middleware like any other route:
 without a valid token the client gets `401` and no socket. A plain `GET` gets
 `426 Upgrade Required`. Messages are capped at 16 MiB. The full program is
 [`examples/ws.rs`](examples/ws.rs).
+
+## gRPC
+
+Enable the `grpc` feature and hand `app.grpc` any tonic service:
+
+```toml
+goichi = { git = "https://github.com/goichi-dev/goichi-rs", features = ["grpc"] }
+tonic = "0.14"
+```
+
+```rust
+let mut app = App::new();
+app.wrap(Logger::new()).wrap(Jwt::new(SECRET));
+app.grpc(EchoServer::new(EchoService));     // served at /echo.Echo/*
+app.get("/health", health).no_auth();       // REST on the same port
+```
+
+The call passes through the same middleware as REST. `Jwt` reads the
+`authorization` metadata, and the service finds the verified `Claims` in
+`request.extensions()`. Anything the middleware rejects (`401`, `404`, ...)
+reaches gRPC clients as a gRPC status, not an HTTP error. gRPC needs HTTP/2,
+which every goichi server speaks on its one port. See
+[`examples/grpc.rs`](examples/grpc.rs).
 
 ## API reference
 

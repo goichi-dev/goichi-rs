@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::net::SocketAddr;
 
 use goichi::App;
@@ -14,7 +16,6 @@ pub async fn start(app: App) -> SocketAddr {
 pub struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    #[allow(dead_code)]
     pub body: String,
 }
 
