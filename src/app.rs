@@ -154,6 +154,31 @@ macro_rules! registration {
                 Route { parent: self, id }.hide_doc()
             }
 
+            /// Serves a GraphQL schema: `POST path` executes JSON requests and
+            /// `GET path` serves the GraphiQL explorer. Execution runs behind
+            /// the app's middleware; `Claims` and `RequestIdValue` set by it
+            /// are added to the request data, so resolvers read them with
+            /// `ctx.data_opt::<Claims>()`. The explorer page itself is
+            /// exempt from auth. Requests must be `application/json`, which
+            /// keeps plain HTML forms from posting queries cross-site.
+            #[cfg(feature = "graphql")]
+            pub fn graphql<E: async_graphql::Executor>(
+                &mut self,
+                path: &str,
+                executor: E,
+            ) -> Route<'_, Self> {
+                let page = crate::graphql::page(&join("", path));
+                let id = self.add(Some(Method::GET), path, page);
+                Route {
+                    parent: &mut *self,
+                    id,
+                }
+                .no_auth()
+                .hide_doc();
+                let id = self.add(Some(Method::POST), path, crate::graphql::execute(executor));
+                Route { parent: self, id }.hide_doc()
+            }
+
             /// Serves a tonic gRPC service at `/<package.Service>/*`, behind the
             /// app's middleware. Errors raised before the service runs (a
             /// rejected token, a missing route) reach gRPC clients as gRPC

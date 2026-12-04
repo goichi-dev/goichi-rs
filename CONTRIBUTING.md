@@ -12,7 +12,7 @@ cd goichi-rs
 cargo build --all-targets
 ```
 
-goichi-rs requires Rust 1.88 or later. CI builds on 1.88 and on stable.
+goichi-rs requires Rust 1.89 or later. CI builds on 1.89 and on stable.
 
 ## Quality gate
 
