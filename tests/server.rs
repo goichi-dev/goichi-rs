@@ -127,3 +127,21 @@ async fn security_headers_on_every_response() {
     assert_eq!(res.header("x-content-type-options"), Some("nosniff"));
     assert_eq!(res.header("x-frame-options"), Some("DENY"));
 }
+
+#[tokio::test]
+async fn query_parameters_are_decoded() {
+    let mut app = App::new();
+    app.get("/search", |c: Context| async move {
+        let q = c.query("q").unwrap_or_default();
+        let page = c.query("page").unwrap_or_else(|| "none".into());
+        let flag = c
+            .query("flag")
+            .map(|f| format!("[{f}]"))
+            .unwrap_or_default();
+        c.text(format!("{q}|{page}|{flag}"))
+    });
+    let addr = start(app).await;
+
+    let res = send(addr, "GET", "/search?q=hello+world%21&flag&q=second", &[]).await;
+    assert_eq!(res.body, "hello world!|none|[]");
+}

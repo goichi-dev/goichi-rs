@@ -40,6 +40,19 @@ impl Context {
         }
     }
 
+    /// A query-string parameter, decoded. When the name repeats, the first
+    /// value wins.
+    pub fn query(&self, name: &str) -> Option<String> {
+        self.parts.uri.query()?.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode_form(key) == name).then(|| decode_form(value))
+        })
+    }
+
+    pub(crate) fn take_upgrade(&mut self) -> Option<hyper::upgrade::OnUpgrade> {
+        self.parts.extensions.remove::<hyper::upgrade::OnUpgrade>()
+    }
+
     /// The route this request matched, or `None` when it matched no route
     /// (a `404`, `405` or automatic `OPTIONS` answer).
     pub fn route(&self) -> Option<&RouteInfo> {
@@ -154,6 +167,10 @@ impl Reply {
     pub fn text(self, body: impl Into<String>) -> Result<Response> {
         Ok(with_body(self.status, TEXT, body.into().into()))
     }
+}
+
+fn decode_form(raw: &str) -> String {
+    crate::router::decode(&raw.replace('+', " "))
 }
 
 pub(crate) fn with_body(status: StatusCode, content_type: &'static str, body: Bytes) -> Response {

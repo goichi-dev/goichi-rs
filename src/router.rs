@@ -144,7 +144,7 @@ fn same(case_sensitive: bool, a: &str, b: &str) -> bool {
     }
 }
 
-fn decode(raw: &str) -> String {
+pub(crate) fn decode(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

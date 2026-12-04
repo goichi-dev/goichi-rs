@@ -34,13 +34,15 @@ already trusts. goichi-rs adds the layer on top.
 - Built-in middleware: `Jwt` (HMAC only, `exp` required, `no_auth` routes
   exempt), `Cors` (no origin allowed until listed; preflight answered before
   auth), `RequestId` and `Logger`.
+- WebSocket routes (`app.ws`) that go through the same middleware as REST, so
+  one `Jwt` protects both; browsers can pass the token as a query parameter.
 - API reference generated from the routes: an OpenAPI 3 document at
   `/docs/openapi.json` and a page at `/docs` (Scalar, or Swagger UI).
 
 ## Planned
 
 Following goichi: more built-in middleware (rate limiting, timeout,
-compression), WebSocket, gRPC/ConnectRPC, GraphQL, MQTT, MCP, and an HTTP/TCP
+compression), gRPC/ConnectRPC, GraphQL, MQTT, MCP, and an HTTP/TCP
 reverse proxy.
 
 ## Install
@@ -192,6 +194,31 @@ $ curl -H "Authorization: Bearer $TOKEN" localhost:3000/me
   plain; anything else is replaced, so it cannot inject text into logs.
 
 The full program is [`examples/auth.rs`](examples/auth.rs).
+
+## WebSocket
+
+```rust
+use goichi::middleware::{Claims, Jwt};
+use goichi::ws::{Message, WebSocket};
+
+async fn echo(c: Context, mut ws: WebSocket) {
+    let user = c.get::<Claims>().and_then(Claims::subject).unwrap_or_default().to_owned();
+    while let Some(Ok(Message::Text(text))) = ws.recv().await {
+        if ws.send(format!("{user}: {text}")).await.is_err() {
+            return;
+        }
+    }
+}
+
+let mut app = App::new();
+app.wrap(Jwt::new(SECRET).query_param("token"));   // wss://host/echo?token=...
+app.ws("/echo", echo);
+```
+
+The upgrade request runs through the app's middleware like any other route:
+without a valid token the client gets `401` and no socket. A plain `GET` gets
+`426 Upgrade Required`. Messages are capped at 16 MiB. The full program is
+[`examples/ws.rs`](examples/ws.rs).
 
 ## API reference
 

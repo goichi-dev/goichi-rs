@@ -30,6 +30,7 @@ mod error;
 pub mod middleware;
 mod route;
 mod router;
+pub mod ws;
 
 pub use app::{App, Config, Group, RoutingConfig};
 pub use chain::{BoxFuture, Middleware, Next};

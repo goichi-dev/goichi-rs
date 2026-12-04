@@ -68,6 +68,7 @@ impl Claims {
 pub struct Jwt {
     key: Arc<[u8]>,
     algorithm: Algorithm,
+    query: Option<Arc<str>>,
 }
 
 impl std::fmt::Debug for Jwt {
@@ -93,7 +94,17 @@ impl Jwt {
         Self {
             key: key.into(),
             algorithm: Algorithm::HS256,
+            query: None,
         }
+    }
+
+    /// Also accepts the token from the query parameter `name` when no
+    /// `Authorization` header is sent. Browsers cannot set headers on a
+    /// WebSocket, so this is how a browser client authenticates one, for
+    /// example `wss://host/chat?token=...`.
+    pub fn query_param(mut self, name: impl Into<String>) -> Self {
+        self.query = Some(name.into().into());
+        self
     }
 
     /// Signs and accepts `algorithm` instead of HS256.
@@ -232,11 +243,12 @@ impl Middleware for Jwt {
                     v.strip_prefix("Bearer ")
                         .or_else(|| v.strip_prefix("bearer "))
                 })
-                .map(str::trim);
+                .map(|t| t.trim().to_owned())
+                .or_else(|| jwt.query.as_deref().and_then(|name| c.query(name)));
             let Some(token) = token else {
                 return Ok(unauthorized("missing bearer token"));
             };
-            match jwt.verify(token) {
+            match jwt.verify(&token) {
                 Ok(claims) => {
                     c.set(claims);
                     Ok(next.run(c).await)
