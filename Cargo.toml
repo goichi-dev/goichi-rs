@@ -49,6 +49,7 @@ tonic-prost = "0.14.9"
 tower-service = "0.3.3"
 
 [features]
+proxy = ["hyper-util/client-legacy", "hyper/client", "tokio/time", "tokio/io-util"]
 mcp = ["dep:rmcp"]
 graphql = ["dep:async-graphql"]
 grpc = ["dep:tonic"]
@@ -60,6 +61,10 @@ required-features = ["grpc"]
 [[example]]
 name = "grpc"
 required-features = ["grpc"]
+
+[[test]]
+name = "proxy"
+required-features = ["proxy"]
 
 [[test]]
 name = "mcp"

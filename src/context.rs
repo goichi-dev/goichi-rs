@@ -92,6 +92,20 @@ impl Context {
         &self.parts.method
     }
 
+    /// The address of the client's TCP connection. Behind a reverse proxy
+    /// this is the proxy, not the end user.
+    pub fn remote_addr(&self) -> Option<std::net::SocketAddr> {
+        self.parts
+            .extensions
+            .get::<crate::app::RemoteAddr>()
+            .map(|a| a.0)
+    }
+
+    /// The request URI, path and query included.
+    pub fn uri(&self) -> &hyper::Uri {
+        &self.parts.uri
+    }
+
     /// The request path, as sent by the client.
     pub fn path(&self) -> &str {
         self.parts.uri.path()

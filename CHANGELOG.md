@@ -20,6 +20,12 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- Reverse proxy (feature `proxy`): `App::proxy(prefix, Proxy)` forwards a
+  path prefix to upstream HTTP services behind the middleware chain, with
+  `Balance::{RoundRobin, Random, LeastConn, IpHash}`, weighted `Target`s,
+  background `HealthCheck`s, retries for bodiless requests, path rewriting,
+  forwarding headers, streamed bodies and WebSocket passthrough.
+- `Context::remote_addr` and `Context::uri`.
 - MCP (feature `mcp`): `App::mcp(path, factory)` serves an rmcp server
   handler over Streamable HTTP behind the middleware chain; tools read
   `Claims` from the request parts. `App::mcp_service` takes a configured
