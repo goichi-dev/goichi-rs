@@ -43,6 +43,8 @@ pub use context::{Context, Reply};
 pub use docs::Docs;
 pub use error::{Error, Result};
 pub use hyper::{Method, StatusCode};
+#[cfg(feature = "mcp")]
+pub use rmcp;
 pub use route::{Route, RouteInfo};
 pub use schemars;
 

@@ -179,6 +179,48 @@ macro_rules! registration {
                 Route { parent: self, id }.hide_doc()
             }
 
+            /// Serves a Model Context Protocol server over Streamable HTTP at
+            /// `path`, behind the app's middleware, using rmcp's defaults:
+            /// sessions kept in memory, and only loopback `Host` headers
+            /// accepted (protection against DNS rebinding). For a public
+            /// host, build the service yourself and use `mcp_service`.
+            /// Tools read middleware values, such as `Claims`, from the
+            /// `http::request::Parts` rmcp puts in their request context.
+            #[cfg(feature = "mcp")]
+            pub fn mcp<S, F>(&mut self, path: &str, factory: F) -> Route<'_, Self>
+            where
+                S: rmcp::ServerHandler + Send + 'static,
+                F: Fn() -> S + Send + Sync + 'static,
+            {
+                use rmcp::transport::streamable_http_server::{
+                    StreamableHttpServerConfig, StreamableHttpService,
+                    session::local::LocalSessionManager,
+                };
+                let service = StreamableHttpService::new(
+                    move || Ok(factory()),
+                    std::sync::Arc::new(LocalSessionManager::default()),
+                    StreamableHttpServerConfig::default(),
+                );
+                self.mcp_service(path, service)
+            }
+
+            /// Serves a ready-made rmcp `StreamableHttpService` at `path`,
+            /// for a custom configuration such as allowed hosts or a
+            /// session store.
+            #[cfg(feature = "mcp")]
+            pub fn mcp_service<S, M>(
+                &mut self,
+                path: &str,
+                service: rmcp::transport::streamable_http_server::StreamableHttpService<S, M>,
+            ) -> Route<'_, Self>
+            where
+                S: rmcp::ServerHandler + Send + 'static,
+                M: rmcp::transport::streamable_http_server::SessionManager,
+            {
+                let id = self.add(None, path, crate::mount::handler(service));
+                Route { parent: self, id }.hide_doc()
+            }
+
             /// Serves a tonic gRPC service at `/<package.Service>/*`, behind the
             /// app's middleware. Errors raised before the service runs (a
             /// rejected token, a missing route) reach gRPC clients as gRPC

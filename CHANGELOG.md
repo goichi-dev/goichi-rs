@@ -20,6 +20,10 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- MCP (feature `mcp`): `App::mcp(path, factory)` serves an rmcp server
+  handler over Streamable HTTP behind the middleware chain; tools read
+  `Claims` from the request parts. `App::mcp_service` takes a configured
+  `StreamableHttpService`. `rmcp` is re-exported as `goichi::rmcp`.
 - GraphQL (feature `graphql`): `App::graphql(path, schema)` executes
   `POST path` (JSON only, so HTML forms cannot post queries cross-site)
   behind the middleware chain and serves the GraphiQL explorer at `GET path`
