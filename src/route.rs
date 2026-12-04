@@ -12,7 +12,7 @@ use crate::{App, Group, Middleware};
 /// `Context::route`.
 #[derive(Clone, Debug)]
 pub struct RouteInfo {
-    pub(crate) method: Method,
+    pub(crate) method: Option<Method>,
     pub(crate) path: String,
     pub(crate) no_auth: bool,
     pub(crate) hidden: bool,
@@ -24,9 +24,10 @@ pub struct RouteInfo {
 }
 
 impl RouteInfo {
-    /// The method the route was registered for.
-    pub fn method(&self) -> &Method {
-        &self.method
+    /// The method the route was registered for, or `None` for a route that
+    /// takes every method (`any`, `mount`).
+    pub fn method(&self) -> Option<&Method> {
+        self.method.as_ref()
     }
 
     /// The full path pattern, such as `/api/users/:id`.
@@ -49,7 +50,7 @@ impl RouteInfo {
         &self.tags
     }
 
-    pub(crate) fn new(method: Method, path: String) -> Self {
+    pub(crate) fn new(method: Option<Method>, path: String) -> Self {
         Self {
             method,
             path,

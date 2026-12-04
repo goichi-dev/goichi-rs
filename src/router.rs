@@ -5,11 +5,11 @@ struct Node {
     statics: Vec<(String, Node)>,
     param: Option<(String, Box<Node>)>,
     catch_all: Option<(String, Box<Node>)>,
-    handlers: Vec<(Method, usize)>,
+    handlers: Vec<(Option<Method>, usize)>,
 }
 
 pub(crate) struct Match<'a> {
-    pub handlers: &'a [(Method, usize)],
+    pub handlers: &'a [(Option<Method>, usize)],
     pub params: Vec<(String, String)>,
 }
 
@@ -40,7 +40,7 @@ impl Router {
         }
     }
 
-    pub fn insert(&mut self, method: Method, path: &str, id: usize) {
+    pub fn insert(&mut self, method: Option<Method>, path: &str, id: usize) {
         let segments = self.segments(path);
         let cs = self.case_sensitive;
         let mut node = &mut self.root;
@@ -81,7 +81,8 @@ impl Router {
         }
         assert!(
             !node.handlers.iter().any(|(m, _)| *m == method),
-            "route {method} {path} is registered twice"
+            "route {} {path} is registered twice",
+            method.as_ref().map_or("ANY", Method::as_str)
         );
         node.handlers.push((method, id));
     }
@@ -186,7 +187,7 @@ mod tests {
             "/users/:id/posts/:post",
             "/files/*rest",
         ] {
-            r.insert(Method::GET, path, 0);
+            r.insert(Some(Method::GET), path, 0);
         }
         r
     }
@@ -245,13 +246,13 @@ mod tests {
     #[should_panic(expected = "registered twice")]
     fn duplicate_route_panics() {
         let mut r = router(false, false);
-        r.insert(Method::GET, "/users/:id", 1);
+        r.insert(Some(Method::GET), "/users/:id", 1);
     }
 
     #[test]
     #[should_panic(expected = "conflicts")]
     fn conflicting_param_names_panic() {
         let mut r = router(false, false);
-        r.insert(Method::POST, "/users/:user", 1);
+        r.insert(Some(Method::POST), "/users/:user", 1);
     }
 }

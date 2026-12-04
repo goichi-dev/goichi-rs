@@ -87,6 +87,9 @@ impl Docs {
 
         for route in routes.iter().filter(|r| !r.info.hidden) {
             let info = &route.info;
+            let Some(method) = &info.method else {
+                continue;
+            };
             let mut op = Map::new();
             if !info.tags.is_empty() {
                 op.insert("tags".into(), json!(info.tags));
@@ -147,7 +150,7 @@ impl Docs {
             let item = paths
                 .entry(openapi_path(&info.path))
                 .or_insert_with(|| Value::Object(Map::new()));
-            item[info.method.as_str().to_ascii_lowercase()] = Value::Object(op);
+            item[method.as_str().to_ascii_lowercase()] = Value::Object(op);
         }
 
         let mut info = json!({ "title": self.title, "version": self.version });

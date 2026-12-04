@@ -34,6 +34,8 @@ already trusts. goichi-rs adds the layer on top.
 - Built-in middleware: `Jwt` (HMAC only, `exp` required, `no_auth` routes
   exempt), `Cors` (no origin allowed until listed; preflight answered before
   auth), `RequestId` and `Logger`.
+- Streaming response bodies, and `app.mount(prefix, service)` for any `tower`
+  service behind the same middleware.
 - WebSocket routes (`app.ws`) that go through the same middleware as REST, so
   one `Jwt` protects both; browsers can pass the token as a query parameter.
 - API reference generated from the routes: an OpenAPI 3 document at
