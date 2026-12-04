@@ -40,6 +40,9 @@ already trusts. goichi-rs adds the layer on top.
   robin, random, least-connection or IP-hash balancing, weights, health
   checks, retries and WebSocket passthrough; `TcpProxy` does the same for
   raw TCP (Postgres, MySQL, Redis).
+- MQTT broker (feature `mqtt`): `app.mqtt(Mqtt::new(":1883"))` runs an
+  embedded MQTT 3.1.1 broker beside the HTTP server, with topic handlers, a
+  `Publisher` for application code and the same `Jwt` checking CONNECT.
 - MCP (feature `mcp`): `app.mcp("/mcp", factory)` serves a Model Context
   Protocol server (rmcp, Streamable HTTP) behind the same middleware.
 - GraphQL (feature `graphql`): `app.graphql("/graphql", schema)` with
@@ -54,8 +57,8 @@ already trusts. goichi-rs adds the layer on top.
 ## Planned
 
 Following goichi: more built-in middleware (rate limiting, timeout,
-compression), ConnectRPC, GraphQL subscriptions, MQTT, and HTTPS upstreams
-for the HTTP proxy.
+compression), ConnectRPC, GraphQL subscriptions, MQTT 5 and MQTT over
+WebSocket/TLS, and HTTPS upstreams for the HTTP proxy.
 
 ## Install
 
@@ -296,6 +299,36 @@ TcpProxy::builder(["10.0.0.7:5432", "10.0.0.8:5432"])
     .listen(":5432")
     .await?;
 ```
+
+## MQTT
+
+```rust
+use goichi::mqtt::Mqtt;
+
+let jwt = Jwt::new(SECRET);
+let broker = Mqtt::new(":1883")
+    .jwt(jwt.clone())                      // token as the CONNECT password
+    .subscribe("sensors/+/temp", |topic, payload| async move {
+        println!("{topic}: {}", String::from_utf8_lossy(&payload));
+    });
+let publisher = broker.publisher();
+
+let mut app = App::new();
+app.wrap(jwt);
+app.mqtt(broker);                          // starts with the app
+app.post("/alerts/:room", move |c: Context| {
+    let publisher = publisher.clone();
+    async move {
+        publisher.publish(format!("alerts/{}", c.param("room").unwrap_or_default()), "fire");
+        c.no_content()
+    }
+});
+```
+
+The broker is rumqttd, embedded and listening on its own port. Clients send
+a token the app's `Jwt` accepts as their CONNECT password; without `.jwt`,
+anyone may connect. Handlers receive every message on matching topics, and a
+`Publisher` sends from HTTP handlers or anywhere else.
 
 ## MCP
 

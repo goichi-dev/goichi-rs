@@ -63,6 +63,8 @@ pub struct App {
     groups: Vec<GroupEntry>,
     middleware: Vec<BoxMiddleware>,
     docs: Vec<Docs>,
+    #[cfg(feature = "mqtt")]
+    mqtt: Vec<crate::mqtt::Mqtt>,
     body_limit: usize,
 }
 
@@ -335,6 +337,8 @@ impl App {
             groups: Vec::new(),
             middleware: Vec::new(),
             docs: Vec::new(),
+            #[cfg(feature = "mqtt")]
+            mqtt: Vec::new(),
             body_limit: config.body_limit,
         }
     }
@@ -351,6 +355,14 @@ impl App {
     /// starts serving, so routes registered after this call are included.
     pub fn docs(&mut self, docs: Docs) -> &mut Self {
         self.docs.push(docs);
+        self
+    }
+
+    /// Runs an MQTT broker beside the HTTP server, started when the app
+    /// starts serving.
+    #[cfg(feature = "mqtt")]
+    pub fn mqtt(&mut self, broker: crate::mqtt::Mqtt) -> &mut Self {
+        self.mqtt.push(broker);
         self
     }
 
@@ -406,7 +418,12 @@ impl App {
     }
 
     /// Serves on an already bound listener until Ctrl-C.
-    pub async fn serve(self, listener: TcpListener) -> io::Result<()> {
+    #[cfg_attr(not(feature = "mqtt"), allow(unused_mut))]
+    pub async fn serve(mut self, listener: TcpListener) -> io::Result<()> {
+        #[cfg(feature = "mqtt")]
+        for broker in std::mem::take(&mut self.mqtt) {
+            broker.start()?;
+        }
         let server = Arc::new(Server::build(self));
         let shutdown = tokio::signal::ctrl_c();
         tokio::pin!(shutdown);
