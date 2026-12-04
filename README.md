@@ -34,12 +34,14 @@ already trusts. goichi-rs adds the layer on top.
 - Built-in middleware: `Jwt` (HMAC only, `exp` required, `no_auth` routes
   exempt), `Cors` (no origin allowed until listed; preflight answered before
   auth), `RequestId` and `Logger`.
+- API reference generated from the routes: an OpenAPI 3 document at
+  `/docs/openapi.json` and a page at `/docs` (Scalar, or Swagger UI).
 
 ## Planned
 
 Following goichi: more built-in middleware (rate limiting, timeout,
-compression), WebSocket, OpenAPI generated from routes,
-gRPC/ConnectRPC, GraphQL, MQTT, MCP, and an HTTP/TCP reverse proxy.
+compression), WebSocket, gRPC/ConnectRPC, GraphQL, MQTT, MCP, and an HTTP/TCP
+reverse proxy.
 
 ## Install
 
@@ -190,6 +192,33 @@ $ curl -H "Authorization: Bearer $TOKEN" localhost:3000/me
   plain; anything else is replaced, so it cannot inject text into logs.
 
 The full program is [`examples/auth.rs`](examples/auth.rs).
+
+## API reference
+
+Describe routes as you register them; request and response types come from
+[schemars](https://graham.cool/schemars/) (`schemars = "1"`,
+`#[derive(JsonSchema)]`), and their doc comments become field descriptions.
+
+```rust
+use goichi::{App, Docs, StatusCode};
+
+let mut app = App::new();
+app.docs(Docs::new("Users API").bearer_auth());     // .swagger_ui() for Swagger UI
+
+let mut users = app.group("/users");
+users.get("/:id", get_user)
+    .summary("Get a user")
+    .tags(["users"])
+    .response::<User>();
+users.post("/", create_user)
+    .request::<NewUser>()
+    .response_at::<User>(StatusCode::CREATED);
+app.get("/health", health).no_auth();               // shown without a lock
+app.get("/internal", internal).hide_doc();          // left out
+```
+
+The page and the document stay reachable behind `Jwt`. The full program is
+[`examples/docs.rs`](examples/docs.rs).
 
 ## Routing options
 

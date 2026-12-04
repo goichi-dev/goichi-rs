@@ -3,15 +3,18 @@ use std::future::Future;
 use std::io;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use hyper::body::Incoming;
 use hyper::header::{HeaderName, HeaderValue};
 use hyper::service::service_fn;
-use hyper::{Method, Request};
+use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use tokio::net::TcpListener;
 
 use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, compose};
+use crate::context::with_body;
+use crate::docs::Docs;
 use crate::route::{GroupEntry, Route, RouteEntry, RouteInfo};
 use crate::router::Router;
 use crate::{BoxFuture, Context, Middleware, Response, Result};
@@ -56,6 +59,7 @@ pub struct App {
     pub(crate) routes: Vec<RouteEntry>,
     groups: Vec<GroupEntry>,
     middleware: Vec<BoxMiddleware>,
+    docs: Vec<Docs>,
     body_limit: usize,
 }
 
@@ -165,6 +169,7 @@ impl App {
             routes: Vec::new(),
             groups: Vec::new(),
             middleware: Vec::new(),
+            docs: Vec::new(),
             body_limit: config.body_limit,
         }
     }
@@ -174,6 +179,13 @@ impl App {
     /// see `404`, `405` and `OPTIONS` answers too.
     pub fn wrap(&mut self, middleware: impl Middleware) -> &mut Self {
         self.middleware.push(Arc::new(middleware));
+        self
+    }
+
+    /// Serves a generated API reference. The routes are read when the app
+    /// starts serving, so routes registered after this call are included.
+    pub fn docs(&mut self, docs: Docs) -> &mut Self {
+        self.docs.push(docs);
         self
     }
 
@@ -210,11 +222,7 @@ impl App {
         let id = self.routes.len();
         self.router.insert(method.clone(), &path, id);
         self.routes.push(RouteEntry {
-            info: RouteInfo {
-                method,
-                path,
-                no_auth: false,
-            },
+            info: RouteInfo::new(method, path),
             handler,
             middleware: Vec::new(),
             group,
@@ -316,7 +324,27 @@ struct Server {
 }
 
 impl Server {
-    fn build(app: App) -> Self {
+    fn build(mut app: App) -> Self {
+        for docs in std::mem::take(&mut app.docs) {
+            let spec = Bytes::from(
+                serde_json::to_vec(&docs.spec(&app.routes)).expect("OpenAPI document serializes"),
+            );
+            let page = Bytes::from(docs.page());
+            let spec_path = docs.spec_path();
+            for (path, content_type, body) in [
+                (spec_path, "application/json", spec),
+                (docs.path.clone(), "text/html; charset=utf-8", page),
+            ] {
+                let handler: BoxHandler = Arc::new(move |_| {
+                    let res = with_body(StatusCode::OK, content_type, body.clone());
+                    Box::pin(async move { Ok(res) }) as BoxFuture<_>
+                });
+                let id = app.add_route(Method::GET, path, handler, None);
+                app.routes[id].info.no_auth = true;
+                app.routes[id].info.hidden = true;
+            }
+        }
+
         let groups = app.groups;
         let routes = app
             .routes
