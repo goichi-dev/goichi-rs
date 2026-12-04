@@ -29,6 +29,9 @@ While the version is `0.0.x`, any release may contain breaking changes.
   upstreams with the same balancing, retries on connect failure and
   connect-probe health checks.
 - `Context::remote_addr` and `Context::uri`.
+- MQTT (feature `mqtt`): `App::mqtt(Mqtt)` runs an embedded rumqttd
+  MQTT 3.1.1 broker beside the HTTP server, with `subscribe` handlers, a
+  `Publisher`, and `Jwt` verifying the CONNECT password.
 - MCP (feature `mcp`): `App::mcp(path, factory)` serves an rmcp server
   handler over Streamable HTTP behind the middleware chain; tools read
   `Claims` from the request parts. `App::mcp_service` takes a configured

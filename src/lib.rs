@@ -32,6 +32,8 @@ mod error;
 mod graphql;
 pub mod middleware;
 mod mount;
+#[cfg(feature = "mqtt")]
+pub mod mqtt;
 #[cfg(feature = "proxy")]
 pub mod proxy;
 mod route;
