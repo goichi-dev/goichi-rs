@@ -22,6 +22,7 @@ http-body = "1.1.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server", "server-auto", "http1", "http2"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
 schemars = "1.2.3"
 serde = "1.0.229"
 serde_json = "1.0.154"
@@ -35,9 +36,11 @@ tower-service = "0.3.3"
 async-graphql = "7.2.1"
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
+http = "1.6.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["server"] }
 prost = "0.14.6"
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["io-util", "time", "rt-multi-thread", "macros", "net"] }
 tokio-tungstenite = "0.30.0"
@@ -46,6 +49,7 @@ tonic-prost = "0.14.9"
 tower-service = "0.3.3"
 
 [features]
+mcp = ["dep:rmcp"]
 graphql = ["dep:async-graphql"]
 grpc = ["dep:tonic"]
 
@@ -56,6 +60,14 @@ required-features = ["grpc"]
 [[example]]
 name = "grpc"
 required-features = ["grpc"]
+
+[[test]]
+name = "mcp"
+required-features = ["mcp"]
+
+[[example]]
+name = "mcp"
+required-features = ["mcp"]
 
 [[test]]
 name = "graphql"

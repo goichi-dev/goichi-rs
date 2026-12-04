@@ -36,6 +36,8 @@ already trusts. goichi-rs adds the layer on top.
   auth), `RequestId` and `Logger`.
 - Streaming response bodies, and `app.mount(prefix, service)` for any `tower`
   service behind the same middleware.
+- MCP (feature `mcp`): `app.mcp("/mcp", factory)` serves a Model Context
+  Protocol server (rmcp, Streamable HTTP) behind the same middleware.
 - GraphQL (feature `graphql`): `app.graphql("/graphql", schema)` with
   async-graphql; resolvers read the verified `Claims` from the context.
 - gRPC (feature `grpc`): `app.grpc(tonic_service)` behind the same
@@ -48,7 +50,7 @@ already trusts. goichi-rs adds the layer on top.
 ## Planned
 
 Following goichi: more built-in middleware (rate limiting, timeout,
-compression), ConnectRPC, GraphQL subscriptions, MQTT, MCP, and an HTTP/TCP
+compression), ConnectRPC, GraphQL subscriptions, MQTT, and an HTTP/TCP
 reverse proxy.
 
 ## Install
@@ -249,6 +251,31 @@ app.graphql("/graphql", Schema::new(Query, EmptyMutation, EmptySubscription));
 
 `POST /graphql` runs behind the middleware like any route; `GET /graphql`
 opens the GraphiQL explorer. See [`examples/graphql.rs`](examples/graphql.rs).
+
+## MCP
+
+Enable the `mcp` feature and pass `app.mcp` a function that builds your rmcp
+server handler:
+
+```rust
+#[tool_router]
+impl Tools {
+    #[tool(description = "Returns the caller's user name")]
+    async fn whoami(&self, Extension(parts): Extension<http::request::Parts>) -> String {
+        parts.extensions.get::<Claims>().and_then(Claims::subject).unwrap_or_default().to_owned()
+    }
+}
+
+let mut app = App::new();
+app.wrap(Jwt::new(SECRET));
+app.mcp("/mcp", Tools::new);
+```
+
+The same `Jwt` that guards REST guards the MCP endpoint, and tools find the
+verified `Claims` in the request parts. `app.mcp` keeps rmcp's defaults, which
+accept only loopback `Host` headers against DNS rebinding; for a public host
+build a `StreamableHttpService` with your `allowed_hosts` and pass it to
+`app.mcp_service`. See [`examples/mcp.rs`](examples/mcp.rs).
 
 ## gRPC
 
