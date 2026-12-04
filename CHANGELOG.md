@@ -10,6 +10,17 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- Middleware: any `async fn(Context, Next) -> Result<Response>`, or a type
+  implementing `Middleware`. `App::wrap` runs it for every request, including
+  `404`, `405` and automatic `OPTIONS` answers; `App::group` /
+  `Group::group` give a path prefix with middleware of its own; `Route::wrap`
+  adds middleware to one route. `Next::run` returns the response with errors
+  and panics already converted, so outer middleware sees the real status.
+- `Route::no_auth`, and `Context::route` to read the matched route's pattern,
+  method and `no_auth` flag from middleware.
+- `Context::set` / `Context::get` to pass typed values from middleware to the
+  handler, and `Context::headers_mut`.
+
 - `App` with `get`, `post`, `put`, `patch`, `delete` and `route`, served on
   hyper with HTTP/1.1 and HTTP/2 on one port.
 - Router with `:name` parameters and a trailing `*name` catch-all; static beats

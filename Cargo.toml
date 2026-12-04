@@ -20,3 +20,6 @@ hyper-util = { version = "0.1.21", features = ["tokio", "server", "server-auto",
 serde = "1.0.229"
 serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "macros", "signal"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["io-util", "time", "rt-multi-thread", "macros", "net"] }

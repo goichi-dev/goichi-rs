@@ -1,24 +1,15 @@
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
-
 use hyper::Method;
-
-use crate::{Context, Response, Result};
-
-pub(crate) type HandlerFuture = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
-pub(crate) type BoxHandler = Arc<dyn Fn(Context) -> HandlerFuture + Send + Sync>;
 
 #[derive(Default)]
 struct Node {
     statics: Vec<(String, Node)>,
     param: Option<(String, Box<Node>)>,
     catch_all: Option<(String, Box<Node>)>,
-    handlers: Vec<(Method, BoxHandler)>,
+    handlers: Vec<(Method, usize)>,
 }
 
 pub(crate) struct Match<'a> {
-    pub handlers: &'a [(Method, BoxHandler)],
+    pub handlers: &'a [(Method, usize)],
     pub params: Vec<(String, String)>,
 }
 
@@ -49,7 +40,7 @@ impl Router {
         }
     }
 
-    pub fn insert(&mut self, method: Method, path: &str, handler: BoxHandler) {
+    pub fn insert(&mut self, method: Method, path: &str, id: usize) {
         let segments = self.segments(path);
         let cs = self.case_sensitive;
         let mut node = &mut self.root;
@@ -92,7 +83,7 @@ impl Router {
             !node.handlers.iter().any(|(m, _)| *m == method),
             "route {method} {path} is registered twice"
         );
-        node.handlers.push((method, handler));
+        node.handlers.push((method, id));
     }
 
     pub fn find(&self, path: &str) -> Option<Match<'_>> {
@@ -185,10 +176,6 @@ fn hex(b: u8) -> Option<u8> {
 mod tests {
     use super::*;
 
-    fn handler() -> BoxHandler {
-        Arc::new(|c: Context| Box::pin(async move { c.no_content() }))
-    }
-
     fn router(strict_slash: bool, case_sensitive: bool) -> Router {
         let mut r = Router::new(strict_slash, case_sensitive);
         for path in [
@@ -199,7 +186,7 @@ mod tests {
             "/users/:id/posts/:post",
             "/files/*rest",
         ] {
-            r.insert(Method::GET, path, handler());
+            r.insert(Method::GET, path, 0);
         }
         r
     }
@@ -258,13 +245,13 @@ mod tests {
     #[should_panic(expected = "registered twice")]
     fn duplicate_route_panics() {
         let mut r = router(false, false);
-        r.insert(Method::GET, "/users/:id", handler());
+        r.insert(Method::GET, "/users/:id", 1);
     }
 
     #[test]
     #[should_panic(expected = "conflicts")]
     fn conflicting_param_names_panic() {
         let mut r = router(false, false);
-        r.insert(Method::POST, "/users/:user", handler());
+        r.insert(Method::POST, "/users/:user", 1);
     }
 }
