@@ -38,7 +38,8 @@ already trusts. goichi-rs adds the layer on top.
   service behind the same middleware.
 - Reverse proxy (feature `proxy`): `app.proxy("/api", proxy)` with round
   robin, random, least-connection or IP-hash balancing, weights, health
-  checks, retries and WebSocket passthrough.
+  checks, retries and WebSocket passthrough; `TcpProxy` does the same for
+  raw TCP (Postgres, MySQL, Redis).
 - MCP (feature `mcp`): `app.mcp("/mcp", factory)` serves a Model Context
   Protocol server (rmcp, Streamable HTTP) behind the same middleware.
 - GraphQL (feature `graphql`): `app.graphql("/graphql", schema)` with
@@ -53,8 +54,8 @@ already trusts. goichi-rs adds the layer on top.
 ## Planned
 
 Following goichi: more built-in middleware (rate limiting, timeout,
-compression), ConnectRPC, GraphQL subscriptions, MQTT, a TCP (layer 4)
-proxy, and HTTPS upstreams for the HTTP proxy.
+compression), ConnectRPC, GraphQL subscriptions, MQTT, and HTTPS upstreams
+for the HTTP proxy.
 
 ## Install
 
@@ -281,6 +282,20 @@ same `Jwt`, `Cors` and logging. It sets `X-Forwarded-For`, `X-Real-IP`,
 bodies both ways and passes WebSocket upgrades through. Requests without a
 body are retried on another target; an unreachable upstream gives `502`, a
 slow one `504`. Upstreams are plain HTTP for now.
+
+`TcpProxy` balances raw TCP connections the same way, probing targets by
+connecting to them:
+
+```rust
+use goichi::proxy::{HealthCheck, TcpProxy};
+
+TcpProxy::builder(["10.0.0.7:5432", "10.0.0.8:5432"])
+    .health_check(HealthCheck::new(""))
+    .retries(1)
+    .build()
+    .listen(":5432")
+    .await?;
+```
 
 ## MCP
 

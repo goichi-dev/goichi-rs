@@ -1,8 +1,10 @@
-//! Reverse proxy: forward routes to upstream HTTP services with load
-//! balancing, health checks, retries and WebSocket passthrough. Enabled by
-//! the `proxy` feature.
+//! Reverse proxies: `Proxy` forwards routes to upstream HTTP services with
+//! load balancing, health checks, retries and WebSocket passthrough;
+//! `TcpProxy` pipes raw TCP connections (databases, caches) to upstreams
+//! with the same balancing. Enabled by the `proxy` feature.
 
 mod balance;
+mod tcp;
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
@@ -16,6 +18,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 
 use balance::Pool;
 pub use balance::{Balance, HealthCheck, Target};
+pub use tcp::{TcpProxy, TcpProxyBuilder};
 
 use crate::chain::BoxHandler;
 use crate::{Body, BoxFuture, Context, Error, Response, Result};
