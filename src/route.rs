@@ -1,9 +1,11 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use hyper::Method;
+use hyper::{Method, StatusCode};
+use schemars::JsonSchema;
 
 use crate::chain::BoxMiddleware;
+use crate::docs::{SchemaFn, schema_of};
 use crate::{App, Group, Middleware};
 
 /// What the app knows about a registered route. Middleware reads it through
@@ -13,6 +15,12 @@ pub struct RouteInfo {
     pub(crate) method: Method,
     pub(crate) path: String,
     pub(crate) no_auth: bool,
+    pub(crate) hidden: bool,
+    pub(crate) summary: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) tags: Vec<String>,
+    pub(crate) request: Option<SchemaFn>,
+    pub(crate) responses: Vec<(StatusCode, Option<SchemaFn>)>,
 }
 
 impl RouteInfo {
@@ -29,6 +37,30 @@ impl RouteInfo {
     /// Whether the route was marked with `no_auth`.
     pub fn no_auth(&self) -> bool {
         self.no_auth
+    }
+
+    /// The summary set with `Route::summary`.
+    pub fn summary(&self) -> Option<&str> {
+        self.summary.as_deref()
+    }
+
+    /// The tags set with `Route::tags`.
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    pub(crate) fn new(method: Method, path: String) -> Self {
+        Self {
+            method,
+            path,
+            no_auth: false,
+            hidden: false,
+            summary: None,
+            description: None,
+            tags: Vec::new(),
+            request: None,
+            responses: Vec::new(),
+        }
     }
 }
 
@@ -84,6 +116,70 @@ macro_rules! route_options {
                 $get.routes[self.id]
                     .middleware
                     .push(Arc::new(middleware) as BoxMiddleware);
+                self
+            }
+
+            /// A one-line summary for the API reference.
+            pub fn summary(self, summary: impl Into<String>) -> Self {
+                let $app = &mut *self.parent;
+                $get.routes[self.id].info.summary = Some(summary.into());
+                self
+            }
+
+            /// A longer description for the API reference.
+            pub fn description(self, description: impl Into<String>) -> Self {
+                let $app = &mut *self.parent;
+                $get.routes[self.id].info.description = Some(description.into());
+                self
+            }
+
+            /// Tags that group this route in the API reference.
+            pub fn tags<I, S>(self, tags: I) -> Self
+            where
+                I: IntoIterator<Item = S>,
+                S: Into<String>,
+            {
+                let $app = &mut *self.parent;
+                $get.routes[self.id]
+                    .info
+                    .tags
+                    .extend(tags.into_iter().map(Into::into));
+                self
+            }
+
+            /// Documents the JSON request body as `T`.
+            pub fn request<T: JsonSchema + ?Sized>(self) -> Self {
+                let $app = &mut *self.parent;
+                $get.routes[self.id].info.request = Some(schema_of::<T>());
+                self
+            }
+
+            /// Documents a `200 OK` JSON response of type `T`.
+            pub fn response<T: JsonSchema + ?Sized>(self) -> Self {
+                self.response_at::<T>(StatusCode::OK)
+            }
+
+            /// Documents a JSON response of type `T` with the given status.
+            pub fn response_at<T: JsonSchema + ?Sized>(self, status: StatusCode) -> Self {
+                let $app = &mut *self.parent;
+                $get.routes[self.id]
+                    .info
+                    .responses
+                    .push((status, Some(schema_of::<T>())));
+                self
+            }
+
+            /// Documents a response with the given status and no body.
+            pub fn response_empty(self, status: StatusCode) -> Self {
+                let $app = &mut *self.parent;
+                $get.routes[self.id].info.responses.push((status, None));
+                self
+            }
+
+            /// Leaves this route out of the API reference.
+            pub fn hide_doc(self) -> Self {
+                let $app = &mut *self.parent;
+                $get.routes[self.id].info.hidden = true;
                 self
             }
         }

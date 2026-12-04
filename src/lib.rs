@@ -25,6 +25,7 @@
 mod app;
 mod chain;
 mod context;
+mod docs;
 mod error;
 pub mod middleware;
 mod route;
@@ -33,9 +34,11 @@ mod router;
 pub use app::{App, Config, Group, RoutingConfig};
 pub use chain::{BoxFuture, Middleware, Next};
 pub use context::{Context, Reply};
+pub use docs::Docs;
 pub use error::{Error, Result};
 pub use hyper::{Method, StatusCode};
 pub use route::{Route, RouteInfo};
+pub use schemars;
 
 /// The body type of every response Goichi sends.
 pub type Body = http_body_util::Full<bytes::Bytes>;

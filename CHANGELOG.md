@@ -16,6 +16,13 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `Group::group` give a path prefix with middleware of its own; `Route::wrap`
   adds middleware to one route. `Next::run` returns the response with errors
   and panics already converted, so outer middleware sees the real status.
+- Generated API reference: `App::docs(Docs::new(..))` serves an OpenAPI 3.0
+  document at `<path>/openapi.json` and a Scalar or Swagger UI page at
+  `<path>` (default `/docs`), both exempt from auth. Routes take `summary`,
+  `description`, `tags`, `request::<T>`, `response::<T>`, `response_at`,
+  `response_empty` and `hide_doc`; schemas come from `schemars`, which is
+  re-exported as `goichi::schemars`. `bearer_auth` marks every route except
+  `no_auth` ones as needing a token.
 - Built-in middleware in `goichi::middleware`: `Jwt` (HS256/384/512 bearer
   tokens, `exp` required, `Claims` on the context, `Jwt::sign` to issue),
   `Cors` (no origins by default, preflight answered before auth, `"*"` with
