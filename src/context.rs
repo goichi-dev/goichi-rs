@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -7,7 +9,7 @@ use hyper::{HeaderMap, Method, Request, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::{Error, Response, Result};
+use crate::{Error, Response, Result, RouteInfo};
 
 const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
@@ -17,6 +19,7 @@ pub struct Context {
     parts: Parts,
     body: Option<Incoming>,
     params: Vec<(String, String)>,
+    route: Option<Arc<RouteInfo>>,
     body_limit: usize,
 }
 
@@ -24,6 +27,7 @@ impl Context {
     pub(crate) fn new(
         req: Request<Incoming>,
         params: Vec<(String, String)>,
+        route: Option<Arc<RouteInfo>>,
         body_limit: usize,
     ) -> Self {
         let (parts, body) = req.into_parts();
@@ -31,8 +35,33 @@ impl Context {
             parts,
             body: Some(body),
             params,
+            route,
             body_limit,
         }
+    }
+
+    /// The route this request matched, or `None` when it matched no route
+    /// (a `404`, `405` or automatic `OPTIONS` answer).
+    pub fn route(&self) -> Option<&RouteInfo> {
+        self.route.as_deref()
+    }
+
+    /// A value stored on this request by `set`, usually by middleware.
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.parts.extensions.get::<T>()
+    }
+
+    /// Stores a value on this request, replacing any earlier value of the
+    /// same type. Middleware uses it to hand data, such as verified claims,
+    /// to the handler.
+    pub fn set<T: Clone + Send + Sync + 'static>(&mut self, value: T) {
+        self.parts.extensions.insert(value);
+    }
+
+    /// Mutable access to the request headers, for middleware that rewrites
+    /// them before the handler runs.
+    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        &mut self.parts.headers
     }
 
     /// The request method.

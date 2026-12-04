@@ -1,21 +1,20 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use futures_util::FutureExt;
 use hyper::body::Incoming;
-use hyper::header::{ALLOW, HeaderName, HeaderValue};
+use hyper::header::{HeaderName, HeaderValue};
 use hyper::service::service_fn;
-use hyper::{Method, Request, StatusCode};
+use hyper::{Method, Request};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use tokio::net::TcpListener;
 
-use crate::context::{empty, json_error};
-use crate::router::{BoxHandler, Router};
-use crate::{Context, Response, Result};
+use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, compose};
+use crate::route::{GroupEntry, Route, RouteEntry, RouteInfo};
+use crate::router::Router;
+use crate::{BoxFuture, Context, Middleware, Response, Result};
 
 const SECURITY_HEADERS: [(&str, &str); 4] = [
     ("x-content-type-options", "nosniff"),
@@ -51,11 +50,101 @@ impl Default for Config {
     }
 }
 
-/// A Goichi application: its routes and settings.
+/// A Goichi application: its routes, middleware and settings.
 pub struct App {
     router: Router,
+    pub(crate) routes: Vec<RouteEntry>,
+    groups: Vec<GroupEntry>,
+    middleware: Vec<BoxMiddleware>,
     body_limit: usize,
 }
+
+/// Routes sharing a path prefix and middleware. Created by `App::group`.
+pub struct Group<'a> {
+    pub(crate) app: &'a mut App,
+    prefix: String,
+    id: usize,
+}
+
+macro_rules! registration {
+    ($ty:ty) => {
+        impl $ty {
+            /// Registers a handler for `method` on `path`.
+            ///
+            /// Paths support `:name` parameters and a trailing `*name`
+            /// catch-all. Static segments take priority over parameters,
+            /// which take priority over the catch-all.
+            ///
+            /// # Panics
+            ///
+            /// When the path does not start with `/`, when the same method
+            /// and path are registered twice, or when two routes give the
+            /// same position different parameter names.
+            pub fn route<F, Fut>(
+                &mut self,
+                method: Method,
+                path: &str,
+                handler: F,
+            ) -> Route<'_, Self>
+            where
+                F: Fn(Context) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Response>> + Send + 'static,
+            {
+                let handler: BoxHandler = Arc::new(move |c| Box::pin(handler(c)) as BoxFuture<_>);
+                let id = self.add(method, path, handler);
+                Route { parent: self, id }
+            }
+
+            /// Registers a `GET` handler. `HEAD` requests are served by it too.
+            pub fn get<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
+            where
+                F: Fn(Context) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Response>> + Send + 'static,
+            {
+                self.route(Method::GET, path, handler)
+            }
+
+            /// Registers a `POST` handler.
+            pub fn post<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
+            where
+                F: Fn(Context) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Response>> + Send + 'static,
+            {
+                self.route(Method::POST, path, handler)
+            }
+
+            /// Registers a `PUT` handler.
+            pub fn put<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
+            where
+                F: Fn(Context) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Response>> + Send + 'static,
+            {
+                self.route(Method::PUT, path, handler)
+            }
+
+            /// Registers a `PATCH` handler.
+            pub fn patch<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
+            where
+                F: Fn(Context) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Response>> + Send + 'static,
+            {
+                self.route(Method::PATCH, path, handler)
+            }
+
+            /// Registers a `DELETE` handler.
+            pub fn delete<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
+            where
+                F: Fn(Context) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Response>> + Send + 'static,
+            {
+                self.route(Method::DELETE, path, handler)
+            }
+        }
+    };
+}
+
+registration!(App);
+registration!(Group<'_>);
 
 impl Default for App {
     fn default() -> Self {
@@ -73,78 +162,64 @@ impl App {
     pub fn with_config(config: Config) -> Self {
         Self {
             router: Router::new(config.routing.strict_slash, config.routing.case_sensitive),
+            routes: Vec::new(),
+            groups: Vec::new(),
+            middleware: Vec::new(),
             body_limit: config.body_limit,
         }
     }
 
-    /// Registers a handler for `method` on `path`.
-    ///
-    /// Paths support `:name` parameters and a trailing `*name` catch-all.
-    /// Static segments take priority over parameters, which take priority
-    /// over the catch-all.
-    ///
-    /// # Panics
-    ///
-    /// When the path does not start with `/`, when the same method and path
-    /// are registered twice, or when two routes give the same position
-    /// different parameter names.
-    pub fn route<F, Fut>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
-    where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Response>> + Send + 'static,
-    {
-        assert!(
-            path.starts_with('/'),
-            "route {path}: path must start with /"
-        );
-        let handler: BoxHandler = Arc::new(move |c| Box::pin(handler(c)));
-        self.router.insert(method, path, handler);
+    /// Adds middleware that runs for every request, in the order added.
+    /// It also runs for requests that match no route, so CORS and logging
+    /// see `404`, `405` and `OPTIONS` answers too.
+    pub fn wrap(&mut self, middleware: impl Middleware) -> &mut Self {
+        self.middleware.push(Arc::new(middleware));
         self
     }
 
-    /// Registers a `GET` handler. `HEAD` requests are served by it too.
-    pub fn get<F, Fut>(&mut self, path: &str, handler: F) -> &mut Self
-    where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Response>> + Send + 'static,
-    {
-        self.route(Method::GET, path, handler)
+    /// Starts a group of routes under `prefix`, with middleware of its own.
+    pub fn group(&mut self, prefix: &str) -> Group<'_> {
+        let prefix = join("", prefix);
+        let id = self.add_group(None);
+        Group {
+            app: self,
+            prefix,
+            id,
+        }
     }
 
-    /// Registers a `POST` handler.
-    pub fn post<F, Fut>(&mut self, path: &str, handler: F) -> &mut Self
-    where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Response>> + Send + 'static,
-    {
-        self.route(Method::POST, path, handler)
+    fn add(&mut self, method: Method, path: &str, handler: BoxHandler) -> usize {
+        self.add_route(method, join("", path), handler, None)
     }
 
-    /// Registers a `PUT` handler.
-    pub fn put<F, Fut>(&mut self, path: &str, handler: F) -> &mut Self
-    where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Response>> + Send + 'static,
-    {
-        self.route(Method::PUT, path, handler)
+    fn add_group(&mut self, parent: Option<usize>) -> usize {
+        self.groups.push(GroupEntry {
+            parent,
+            middleware: Vec::new(),
+        });
+        self.groups.len() - 1
     }
 
-    /// Registers a `PATCH` handler.
-    pub fn patch<F, Fut>(&mut self, path: &str, handler: F) -> &mut Self
-    where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Response>> + Send + 'static,
-    {
-        self.route(Method::PATCH, path, handler)
-    }
-
-    /// Registers a `DELETE` handler.
-    pub fn delete<F, Fut>(&mut self, path: &str, handler: F) -> &mut Self
-    where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Response>> + Send + 'static,
-    {
-        self.route(Method::DELETE, path, handler)
+    fn add_route(
+        &mut self,
+        method: Method,
+        path: String,
+        handler: BoxHandler,
+        group: Option<usize>,
+    ) -> usize {
+        let id = self.routes.len();
+        self.router.insert(method.clone(), &path, id);
+        self.routes.push(RouteEntry {
+            info: RouteInfo {
+                method,
+                path,
+                no_auth: false,
+            },
+            handler,
+            middleware: Vec::new(),
+            group,
+        });
+        id
     }
 
     /// Binds `addr` and serves until Ctrl-C. A Go-style `":3000"` listens on
@@ -159,7 +234,7 @@ impl App {
 
     /// Serves on an already bound listener until Ctrl-C.
     pub async fn serve(self, listener: TcpListener) -> io::Result<()> {
-        let app = Arc::new(self);
+        let server = Arc::new(Server::build(self));
         let shutdown = tokio::signal::ctrl_c();
         tokio::pin!(shutdown);
         loop {
@@ -174,11 +249,11 @@ impl App {
                 _ = &mut shutdown => return Ok(()),
             };
             let _ = stream.set_nodelay(true);
-            let app = app.clone();
+            let server = server.clone();
             tokio::spawn(async move {
                 let service = service_fn(move |req| {
-                    let app = app.clone();
-                    async move { Ok::<_, Infallible>(app.handle(req).await) }
+                    let server = server.clone();
+                    async move { Ok::<_, Infallible>(server.handle(req).await) }
                 });
                 let _ = auto::Builder::new(TokioExecutor::new())
                     .serve_connection(TokioIo::new(stream), service)
@@ -186,9 +261,97 @@ impl App {
             });
         }
     }
+}
+
+impl Group<'_> {
+    /// Adds middleware that runs for every route in this group and its
+    /// sub-groups, inside the app's middleware.
+    pub fn wrap(&mut self, middleware: impl Middleware) -> &mut Self {
+        self.app.groups[self.id]
+            .middleware
+            .push(Arc::new(middleware));
+        self
+    }
+
+    /// Starts a sub-group under this group's prefix.
+    pub fn group(&mut self, prefix: &str) -> Group<'_> {
+        let prefix = join(&self.prefix, prefix);
+        let id = self.app.add_group(Some(self.id));
+        Group {
+            app: &mut *self.app,
+            prefix,
+            id,
+        }
+    }
+
+    fn add(&mut self, method: Method, path: &str, handler: BoxHandler) -> usize {
+        let path = join(&self.prefix, path);
+        self.app.add_route(method, path, handler, Some(self.id))
+    }
+}
+
+fn join(prefix: &str, path: &str) -> String {
+    assert!(
+        path.starts_with('/'),
+        "route {path}: path must start with /"
+    );
+    let prefix = prefix.trim_end_matches('/');
+    if path == "/" && !prefix.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{prefix}{path}")
+    }
+}
+
+struct CompiledRoute {
+    info: Arc<RouteInfo>,
+    handler: BoxHandler,
+}
+
+struct Server {
+    router: Router,
+    routes: Vec<CompiledRoute>,
+    middleware: Arc<[BoxMiddleware]>,
+    body_limit: usize,
+}
+
+impl Server {
+    fn build(app: App) -> Self {
+        let groups = app.groups;
+        let routes = app
+            .routes
+            .into_iter()
+            .map(|route| {
+                let mut lineage = Vec::new();
+                let mut group = route.group;
+                while let Some(id) = group {
+                    lineage.push(id);
+                    group = groups[id].parent;
+                }
+                let mut chain: Vec<BoxMiddleware> = lineage
+                    .iter()
+                    .rev()
+                    .flat_map(|&id| groups[id].middleware.iter().cloned())
+                    .collect();
+                chain.extend(route.middleware);
+                CompiledRoute {
+                    info: Arc::new(route.info),
+                    handler: compose(chain, route.handler),
+                }
+            })
+            .collect();
+        Self {
+            router: app.router,
+            routes,
+            middleware: app.middleware.into(),
+            body_limit: app.body_limit,
+        }
+    }
 
     async fn handle(&self, req: Request<Incoming>) -> Response {
-        let mut res = self.dispatch(req).await;
+        let (endpoint, params, route) = self.resolve(&req);
+        let ctx = Context::new(req, params, route, self.body_limit);
+        let mut res = Next::new(self.middleware.clone(), endpoint).run(ctx).await;
         let headers = res.headers_mut();
         for (name, value) in SECURITY_HEADERS {
             headers
@@ -198,12 +361,15 @@ impl App {
         res
     }
 
-    async fn dispatch(&self, req: Request<Incoming>) -> Response {
+    fn resolve(
+        &self,
+        req: &Request<Incoming>,
+    ) -> (Endpoint, Vec<(String, String)>, Option<Arc<RouteInfo>>) {
         let Some(found) = self.router.find(req.uri().path()) else {
-            return json_error(StatusCode::NOT_FOUND, "not found");
+            return (Endpoint::NotFound, Vec::new(), None);
         };
         let method = req.method();
-        let handler = found
+        let id = found
             .handlers
             .iter()
             .find(|(m, _)| m == method)
@@ -211,43 +377,26 @@ impl App {
                 (method == Method::HEAD)
                     .then(|| found.handlers.iter().find(|(m, _)| m == Method::GET))
                     .flatten()
-            });
+            })
+            .map(|&(_, id)| id);
 
-        let Some((_, handler)) = handler else {
-            let allow = allow_header(found.handlers.iter().map(|(m, _)| m));
-            let mut res = if method == Method::OPTIONS {
-                empty(StatusCode::NO_CONTENT)
-            } else {
-                json_error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
-            };
-            if let Ok(value) = HeaderValue::from_str(&allow) {
-                res.headers_mut().insert(ALLOW, value);
+        match id {
+            Some(id) => {
+                let route = &self.routes[id];
+                (
+                    Endpoint::Handler(route.handler.clone()),
+                    found.params,
+                    Some(route.info.clone()),
+                )
             }
-            return res;
-        };
-
-        let handler = handler.clone();
-        let ctx = Context::new(req, found.params, self.body_limit);
-        run(handler, ctx).await
-    }
-}
-
-async fn run(handler: BoxHandler, ctx: Context) -> Response {
-    let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| handler(ctx))) {
-        Ok(future) => AssertUnwindSafe(future).catch_unwind().await,
-        Err(panic) => Err(panic),
-    };
-    match outcome {
-        Ok(Ok(res)) => res,
-        Ok(Err(err)) => {
-            if !err.status().is_client_error() {
-                eprintln!("goichi: handler error: {err}");
+            None => {
+                let allow = allow_header(found.handlers.iter().map(|(m, _)| m));
+                let endpoint = Endpoint::Allow {
+                    allow: allow.into(),
+                    options: method == Method::OPTIONS,
+                };
+                (endpoint, found.params, None)
             }
-            json_error(err.status(), &err.client_message())
-        }
-        Err(_) => {
-            eprintln!("goichi: handler panicked");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
         }
     }
 }

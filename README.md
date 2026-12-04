@@ -28,11 +28,14 @@ already trusts. goichi-rs adds the layer on top.
   running, security headers are set on every response, request bodies are
   capped, and server errors never leak their message to the client.
 - HTTP/1.1 and HTTP/2 on the same port.
+- Middleware as plain `async fn(Context, Next)`, on the app, on route groups
+  and on single routes. App middleware also sees `404`, `405` and `OPTIONS`
+  answers, and errors and panics are already responses when they reach it.
 
 ## Planned
 
-Following goichi: a middleware model shared by every protocol (CORS, logging,
-request ID, rate limiting, JWT), WebSocket, OpenAPI generated from routes,
+Following goichi: built-in middleware (CORS, logging, request ID, rate
+limiting, JWT) that every protocol shares, WebSocket, OpenAPI generated from routes,
 gRPC/ConnectRPC, GraphQL, MQTT, MCP, and an HTTP/TCP reverse proxy.
 
 ## Install
@@ -102,6 +105,46 @@ $ curl -X DELETE localhost:3000/hello/x
 $ curl localhost:3000/boom
 {"error":"internal server error"}                       # 500, and the server keeps serving
 ```
+
+## Middleware
+
+A middleware is any `async fn(Context, Next) -> Result<Response>`. Call
+`next.run(c)` to go on, or return early to answer the request yourself.
+
+```rust
+use goichi::{App, Context, Error, Next, Response, Result};
+
+#[derive(Clone)]
+struct User(String);
+
+async fn api_key(mut c: Context, next: Next) -> Result<Response> {
+    if c.route().is_some_and(|r| r.no_auth()) {
+        return Ok(next.run(c).await);
+    }
+    let user = match c.header("x-api-key") {
+        Some("secret") => User("ichi".into()),
+        _ => return Err(Error::unauthorized()),
+    };
+    c.set(user);
+    Ok(next.run(c).await)
+}
+
+async fn me(c: Context) -> Result<Response> {
+    let user = c.get::<User>().map(|u| u.0.clone()).unwrap_or_default();
+    c.json(&serde_json::json!({ "user": user }))
+}
+
+let mut app = App::new();
+app.wrap(timing);                           // every request, 404s included
+
+let mut api = app.group("/api");
+api.wrap(api_key);                          // every route under /api
+api.get("/me", me).wrap(tag);               // this route only
+api.get("/health", health).no_auth();       // api_key lets it through
+```
+
+Middleware runs outside-in: app, then group, then sub-group, then route. See
+[`examples/middleware.rs`](examples/middleware.rs) for the full program.
 
 ## Routing options
 
