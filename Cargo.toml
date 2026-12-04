@@ -12,13 +12,17 @@ categories = ["web-programming::http-server", "network-programming"]
 exclude = [".github/", ".claude/"]
 
 [dependencies]
+base64 = "0.23.1"
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+getrandom = "0.4.3"
+hmac = "0.13.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server", "server-auto", "http1", "http2"] }
 serde = "1.0.229"
 serde_json = "1.0.154"
+sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "macros", "signal"] }
 
 [dev-dependencies]
