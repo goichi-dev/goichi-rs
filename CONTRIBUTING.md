@@ -20,9 +20,13 @@ Run all of these before opening a pull request. CI runs the same checks.
 
 ```bash
 cargo fmt --all
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features
 ```
+
+The gRPC test uses code generated from `tests/grpc/echo.proto` and committed
+as `tests/grpc/echo.rs`, so neither CI nor contributors need `protoc`. After
+changing the proto, regenerate it with `tonic-prost-build` (0.14).
 
 ## A green build is not a passing test
 

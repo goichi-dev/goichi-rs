@@ -27,6 +27,7 @@ serde_json = "1.0.154"
 sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "macros", "signal"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+tonic = { version = "0.14.9", default-features = false, optional = true }
 tower-service = "0.3.3"
 
 [dev-dependencies]
@@ -34,7 +35,24 @@ bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["server"] }
+prost = "0.14.6"
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["io-util", "time", "rt-multi-thread", "macros", "net"] }
 tokio-tungstenite = "0.30.0"
+tonic = "0.14.9"
+tonic-prost = "0.14.9"
 tower-service = "0.3.3"
+
+[features]
+grpc = ["dep:tonic"]
+
+[[test]]
+name = "grpc"
+required-features = ["grpc"]
+
+[[example]]
+name = "grpc"
+required-features = ["grpc"]
+
+[package.metadata.docs.rs]
+all-features = true

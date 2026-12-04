@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use hyper::body::Incoming;
-use hyper::header::{HeaderName, HeaderValue};
+use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::service::service_fn;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -152,6 +152,29 @@ macro_rules! registration {
                 let path = format!("{}/*rest", prefix.trim_end_matches('/'));
                 let id = self.add(None, &path, crate::mount::handler(service));
                 Route { parent: self, id }.hide_doc()
+            }
+
+            /// Serves a tonic gRPC service at `/<package.Service>/*`, behind the
+            /// app's middleware. Errors raised before the service runs (a
+            /// rejected token, a missing route) reach gRPC clients as gRPC
+            /// statuses, such as `UNAUTHENTICATED` for `401`.
+            #[cfg(feature = "grpc")]
+            pub fn grpc<S, B>(&mut self, service: S) -> Route<'_, Self>
+            where
+                S: tonic::server::NamedService
+                    + tower_service::Service<
+                        hyper::Request<hyper::body::Incoming>,
+                        Response = hyper::Response<B>,
+                    > + Clone
+                    + Send
+                    + Sync
+                    + 'static,
+                S::Future: Send + 'static,
+                S::Error: Into<crate::BoxError>,
+                B: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+                B::Error: Into<crate::BoxError>,
+            {
+                self.mount(&format!("/{}", S::NAME), service)
             }
 
             /// Registers a `GET` handler. `HEAD` requests are served by it too.
@@ -432,9 +455,16 @@ impl Server {
     }
 
     async fn handle(&self, req: Request<Incoming>) -> Response {
+        let grpc = req
+            .headers()
+            .get(CONTENT_TYPE)
+            .is_some_and(|v| v.as_bytes().starts_with(b"application/grpc"));
         let (endpoint, params, route) = self.resolve(&req);
         let ctx = Context::new(req, params, route, self.body_limit);
         let mut res = Next::new(self.middleware.clone(), endpoint).run(ctx).await;
+        if grpc {
+            res = grpc_status(res);
+        }
         let headers = res.headers_mut();
         for (name, value) in SECURITY_HEADERS {
             headers
@@ -488,6 +518,43 @@ impl Server {
             }
         }
     }
+}
+
+fn grpc_status(res: Response) -> Response {
+    if res.status() == StatusCode::OK || res.headers().contains_key("grpc-status") {
+        return res;
+    }
+    let code = match res.status() {
+        StatusCode::BAD_REQUEST => "13",
+        StatusCode::UNAUTHORIZED => "16",
+        StatusCode::FORBIDDEN => "7",
+        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => "12",
+        StatusCode::TOO_MANY_REQUESTS
+        | StatusCode::BAD_GATEWAY
+        | StatusCode::SERVICE_UNAVAILABLE
+        | StatusCode::GATEWAY_TIMEOUT => "14",
+        _ => "2",
+    };
+    let message = res
+        .status()
+        .canonical_reason()
+        .unwrap_or("error")
+        .to_ascii_lowercase();
+    let (parts, _) = res.into_parts();
+    let mut out = Response::new(crate::Body::empty());
+    let headers = out.headers_mut();
+    for name in ["x-request-id", "vary", "access-control-allow-origin"] {
+        if let Some(value) = parts.headers.get(name) {
+            headers.insert(HeaderName::from_static(name), value.clone());
+        }
+    }
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/grpc"));
+    headers.insert("grpc-status", HeaderValue::from_static(code));
+    headers.insert(
+        "grpc-message",
+        HeaderValue::from_str(&message).unwrap_or(HeaderValue::from_static("error")),
+    );
+    out
 }
 
 fn allow_header<'a>(methods: impl Iterator<Item = &'a Method>) -> String {
