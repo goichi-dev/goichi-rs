@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Limited};
 use hyper::body::Incoming;
 use hyper::header::{CONTENT_TYPE, HeaderValue};
 use hyper::http::request::Parts;
@@ -9,7 +9,7 @@ use hyper::{HeaderMap, Method, Request, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::{Error, Response, Result, RouteInfo};
+use crate::{Body, Error, Response, Result, RouteInfo};
 
 const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
@@ -47,6 +47,16 @@ impl Context {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             (decode_form(key) == name).then(|| decode_form(value))
         })
+    }
+
+    /// Turns the context back into the request it came from, for handing
+    /// to another service. Values set with `set` are in its extensions.
+    /// Fails when the body has already been read.
+    pub fn into_request(self) -> Result<Request<Incoming>> {
+        let body = self
+            .body
+            .ok_or_else(|| Error::internal("request body already read"))?;
+        Ok(Request::from_parts(self.parts, body))
     }
 
     pub(crate) fn take_upgrade(&mut self) -> Option<hyper::upgrade::OnUpgrade> {
@@ -167,6 +177,17 @@ impl Reply {
     pub fn text(self, body: impl Into<String>) -> Result<Response> {
         Ok(with_body(self.status, TEXT, body.into().into()))
     }
+
+    /// Finishes the response with any body and content type, including a
+    /// streaming `Body::new(..)`.
+    pub fn body(self, content_type: &str, body: impl Into<Body>) -> Result<Response> {
+        let content_type = HeaderValue::from_str(content_type)
+            .map_err(|_| Error::internal("invalid content type"))?;
+        let mut res = Response::new(body.into());
+        *res.status_mut() = self.status;
+        res.headers_mut().insert(CONTENT_TYPE, content_type);
+        Ok(res)
+    }
 }
 
 fn decode_form(raw: &str) -> String {
@@ -174,7 +195,7 @@ fn decode_form(raw: &str) -> String {
 }
 
 pub(crate) fn with_body(status: StatusCode, content_type: &'static str, body: Bytes) -> Response {
-    let mut res = Response::new(Full::new(body));
+    let mut res = Response::new(body.into());
     *res.status_mut() = status;
     res.headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -182,7 +203,7 @@ pub(crate) fn with_body(status: StatusCode, content_type: &'static str, body: By
 }
 
 pub(crate) fn empty(status: StatusCode) -> Response {
-    let mut res = Response::new(Full::new(Bytes::new()));
+    let mut res = Response::new(crate::Body::empty());
     *res.status_mut() = status;
     res
 }

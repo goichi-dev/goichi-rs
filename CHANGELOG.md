@@ -8,7 +8,22 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `Body` is now a boxed streaming body instead of
+  `Full<Bytes>`, so responses can stream and carry trailers (needed for gRPC
+  and proxying). Build one with `Body::from(..)` or `Body::new(any_body)`.
+- **Breaking:** `RouteInfo::method` returns `Option<&Method>`; `None` marks a
+  route that takes every method.
+
 ### Added
+
+- `App::mount` / `Group::mount` serve a `tower` service (a tonic server,
+  another router) under a prefix, behind the app's middleware, with the full
+  path and the middleware's extensions intact.
+- `App::any` / `Group::any` for a handler that takes every method.
+- `Reply::body` for any content type and body, streaming included;
+  `Context::into_request` hands the request on to another service.
 
 - Middleware: any `async fn(Context, Next) -> Result<Response>`, or a type
   implementing `Middleware`. `App::wrap` runs it for every request, including

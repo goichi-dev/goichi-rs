@@ -95,7 +95,7 @@ macro_rules! registration {
                 Fut: Future<Output = Result<Response>> + Send + 'static,
             {
                 let handler: BoxHandler = Arc::new(move |c| Box::pin(handler(c)) as BoxFuture<_>);
-                let id = self.add(method, path, handler);
+                let id = self.add(Some(method), path, handler);
                 Route { parent: self, id }
             }
 
@@ -109,9 +109,49 @@ macro_rules! registration {
                 F: Fn(Context, crate::ws::WebSocket) -> Fut + Send + Sync + 'static,
                 Fut: Future<Output = ()> + Send + 'static,
             {
-                let id = self.add(Method::GET, path, crate::ws::handler(handler));
+                let id = self.add(Some(Method::GET), path, crate::ws::handler(handler));
                 let route = Route { parent: self, id };
                 route.hide_doc()
+            }
+
+            /// Registers a handler for every method on `path`. A route for a
+            /// specific method on the same path takes priority. Left out of
+            /// the API reference.
+            pub fn any<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
+            where
+                F: Fn(Context) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Response>> + Send + 'static,
+            {
+                let handler: BoxHandler = Arc::new(move |c| Box::pin(handler(c)) as BoxFuture<_>);
+                let id = self.add(None, path, handler);
+                Route { parent: self, id }.hide_doc()
+            }
+
+            /// Mounts a `tower` service, such as a tonic gRPC server or
+            /// another framework's router, for every method on every path
+            /// under `prefix`. Requests reach it through the app's
+            /// middleware and keep their full path; values set by
+            /// middleware (such as `Claims`) travel in the request's
+            /// extensions. A path that has its own route is answered by that
+            /// route alone (other methods there get `405`). Left out of the
+            /// API reference.
+            pub fn mount<S, B>(&mut self, prefix: &str, service: S) -> Route<'_, Self>
+            where
+                S: tower_service::Service<
+                        hyper::Request<hyper::body::Incoming>,
+                        Response = hyper::Response<B>,
+                    > + Clone
+                    + Send
+                    + Sync
+                    + 'static,
+                S::Future: Send + 'static,
+                S::Error: Into<crate::BoxError>,
+                B: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+                B::Error: Into<crate::BoxError>,
+            {
+                let path = format!("{}/*rest", prefix.trim_end_matches('/'));
+                let id = self.add(None, &path, crate::mount::handler(service));
+                Route { parent: self, id }.hide_doc()
             }
 
             /// Registers a `GET` handler. `HEAD` requests are served by it too.
@@ -215,7 +255,7 @@ impl App {
         }
     }
 
-    fn add(&mut self, method: Method, path: &str, handler: BoxHandler) -> usize {
+    fn add(&mut self, method: Option<Method>, path: &str, handler: BoxHandler) -> usize {
         self.add_route(method, join("", path), handler, None)
     }
 
@@ -229,7 +269,7 @@ impl App {
 
     fn add_route(
         &mut self,
-        method: Method,
+        method: Option<Method>,
         path: String,
         handler: BoxHandler,
         group: Option<usize>,
@@ -307,7 +347,7 @@ impl Group<'_> {
         }
     }
 
-    fn add(&mut self, method: Method, path: &str, handler: BoxHandler) -> usize {
+    fn add(&mut self, method: Option<Method>, path: &str, handler: BoxHandler) -> usize {
         let path = join(&self.prefix, path);
         self.app.add_route(method, path, handler, Some(self.id))
     }
@@ -354,7 +394,7 @@ impl Server {
                     let res = with_body(StatusCode::OK, content_type, body.clone());
                     Box::pin(async move { Ok(res) }) as BoxFuture<_>
                 });
-                let id = app.add_route(Method::GET, path, handler, None);
+                let id = app.add_route(Some(Method::GET), path, handler, None);
                 app.routes[id].info.no_auth = true;
                 app.routes[id].info.hidden = true;
             }
@@ -415,12 +455,18 @@ impl Server {
         let id = found
             .handlers
             .iter()
-            .find(|(m, _)| m == method)
+            .find(|(m, _)| m.as_ref() == Some(method))
             .or_else(|| {
                 (method == Method::HEAD)
-                    .then(|| found.handlers.iter().find(|(m, _)| m == Method::GET))
+                    .then(|| {
+                        found
+                            .handlers
+                            .iter()
+                            .find(|(m, _)| m.as_ref() == Some(&Method::GET))
+                    })
                     .flatten()
             })
+            .or_else(|| found.handlers.iter().find(|(m, _)| m.is_none()))
             .map(|&(_, id)| id);
 
         match id {
@@ -433,7 +479,7 @@ impl Server {
                 )
             }
             None => {
-                let allow = allow_header(found.handlers.iter().map(|(m, _)| m));
+                let allow = allow_header(found.handlers.iter().filter_map(|(m, _)| m.as_ref()));
                 let endpoint = Endpoint::Allow {
                     allow: allow.into(),
                     options: method == Method::OPTIONS,
