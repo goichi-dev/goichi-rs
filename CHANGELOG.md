@@ -16,6 +16,13 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `Group::group` give a path prefix with middleware of its own; `Route::wrap`
   adds middleware to one route. `Next::run` returns the response with errors
   and panics already converted, so outer middleware sees the real status.
+- WebSocket: `App::ws` / `Group::ws` register an endpoint whose upgrade
+  request runs through the normal middleware chain, then hand the handler the
+  `Context` (claims, params) and a `ws::WebSocket` with `recv`, `send` and
+  `close`. Non-upgrade requests get `426`. Messages are capped at 16 MiB.
+- `Jwt::query_param` accepts the token from a query parameter when no
+  `Authorization` header is sent, for browser WebSocket clients.
+- `Context::query` reads decoded query-string parameters.
 - Generated API reference: `App::docs(Docs::new(..))` serves an OpenAPI 3.0
   document at `<path>/openapi.json` and a Scalar or Swagger UI page at
   `<path>` (default `/docs`), both exempt from auth. Routes take `summary`,

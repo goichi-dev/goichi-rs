@@ -99,6 +99,21 @@ macro_rules! registration {
                 Route { parent: self, id }
             }
 
+            /// Registers a WebSocket endpoint at `path`. The upgrade request
+            /// runs through the same middleware as any other `GET` route;
+            /// once it is accepted, `handler` gets the request context and
+            /// the open socket. Requests that are not WebSocket upgrades get
+            /// `426 Upgrade Required`. Left out of the API reference.
+            pub fn ws<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
+            where
+                F: Fn(Context, crate::ws::WebSocket) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = ()> + Send + 'static,
+            {
+                let id = self.add(Method::GET, path, crate::ws::handler(handler));
+                let route = Route { parent: self, id };
+                route.hide_doc()
+            }
+
             /// Registers a `GET` handler. `HEAD` requests are served by it too.
             pub fn get<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
             where
@@ -264,7 +279,7 @@ impl App {
                     async move { Ok::<_, Infallible>(server.handle(req).await) }
                 });
                 let _ = auto::Builder::new(TokioExecutor::new())
-                    .serve_connection(TokioIo::new(stream), service)
+                    .serve_connection_with_upgrades(TokioIo::new(stream), service)
                     .await;
             });
         }
