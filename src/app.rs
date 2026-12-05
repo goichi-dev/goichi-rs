@@ -16,7 +16,7 @@ use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, compose};
 use crate::context::with_body;
 use crate::docs::Docs;
 use crate::route::{GroupEntry, Route, RouteEntry, RouteInfo};
-use crate::router::Router;
+use crate::router::{Params, Router};
 use crate::{BoxFuture, Context, Middleware, Response, Result};
 
 const SECURITY_HEADERS: [(&str, &str); 4] = [
@@ -579,10 +579,7 @@ impl Server {
         res
     }
 
-    fn resolve(
-        &self,
-        req: &Request<Incoming>,
-    ) -> (Endpoint, Vec<(String, String)>, Option<Arc<RouteInfo>>) {
+    fn resolve(&self, req: &Request<Incoming>) -> (Endpoint, Params, Option<Arc<RouteInfo>>) {
         let Some(found) = self.router.find(req.uri().path()) else {
             return (Endpoint::NotFound, Vec::new(), None);
         };
