@@ -1,22 +1,33 @@
+use std::cmp::Ordering;
+use std::sync::Arc;
+
 use hyper::Method;
+
+pub(crate) type Params = Vec<(Arc<str>, String)>;
 
 #[derive(Default)]
 struct Node {
     statics: Vec<(String, Node)>,
-    param: Option<(String, Box<Node>)>,
-    catch_all: Option<(String, Box<Node>)>,
+    param: Option<(Arc<str>, Box<Node>)>,
+    catch_all: Option<(Arc<str>, Box<Node>)>,
     handlers: Vec<(Option<Method>, usize)>,
 }
 
 pub(crate) struct Match<'a> {
     pub handlers: &'a [(Option<Method>, usize)],
-    pub params: Vec<(String, String)>,
+    pub params: Params,
 }
 
 pub(crate) struct Router {
     root: Node,
     strict_slash: bool,
     case_sensitive: bool,
+}
+
+struct Segment<'p> {
+    value: &'p str,
+    tail: &'p str,
+    rest: Option<&'p str>,
 }
 
 impl Router {
@@ -28,16 +39,36 @@ impl Router {
         }
     }
 
-    fn segments<'p>(&self, path: &'p str) -> Vec<&'p str> {
+    fn start<'p>(&self, path: &'p str) -> Option<&'p str> {
         let trimmed = path.strip_prefix('/').unwrap_or(path);
-        if trimmed.is_empty() {
-            return Vec::new();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }
+
+    fn next<'p>(&self, mut remaining: &'p str) -> Option<Segment<'p>> {
+        loop {
+            let (value, rest) = match remaining.split_once('/') {
+                Some((value, rest)) => (value, Some(rest)),
+                None => (remaining, None),
+            };
+            if self.strict_slash || !value.is_empty() {
+                return Some(Segment {
+                    value,
+                    tail: remaining,
+                    rest,
+                });
+            }
+            remaining = rest?;
         }
-        if self.strict_slash {
-            trimmed.split('/').collect()
-        } else {
-            trimmed.split('/').filter(|s| !s.is_empty()).collect()
+    }
+
+    fn segments<'p>(&self, path: &'p str) -> Vec<&'p str> {
+        let mut out = Vec::new();
+        let mut remaining = self.start(path);
+        while let Some(segment) = remaining.and_then(|r| self.next(r)) {
+            out.push(segment.value);
+            remaining = segment.rest;
         }
+        out
     }
 
     pub fn insert(&mut self, method: Option<Method>, path: &str, id: usize) {
@@ -49,9 +80,9 @@ impl Router {
                 assert!(!name.is_empty(), "route {path}: parameter needs a name");
                 let (existing, child) = node
                     .param
-                    .get_or_insert_with(|| (name.to_owned(), Box::default()));
+                    .get_or_insert_with(|| (name.into(), Box::default()));
                 assert!(
-                    existing == name,
+                    &**existing == name,
                     "route {path}: parameter :{name} conflicts with :{existing} at the same position"
                 );
                 node = child;
@@ -62,18 +93,22 @@ impl Router {
                 );
                 let (existing, child) = node
                     .catch_all
-                    .get_or_insert_with(|| (name.to_owned(), Box::default()));
+                    .get_or_insert_with(|| (name.into(), Box::default()));
                 assert!(
-                    existing == name,
+                    &**existing == name,
                     "route {path}: catch-all *{name} conflicts with *{existing}"
                 );
                 node = child;
             } else {
-                let pos = match node.statics.iter().position(|(k, _)| same(cs, k, segment)) {
-                    Some(pos) => pos,
-                    None => {
-                        node.statics.push(((*segment).to_owned(), Node::default()));
-                        node.statics.len() - 1
+                let pos = match node
+                    .statics
+                    .binary_search_by(|(k, _)| compare(cs, k, segment))
+                {
+                    Ok(pos) => pos,
+                    Err(pos) => {
+                        node.statics
+                            .insert(pos, ((*segment).to_owned(), Node::default()));
+                        pos
                     }
                 };
                 node = &mut node.statics[pos].1;
@@ -88,9 +123,8 @@ impl Router {
     }
 
     pub fn find(&self, path: &str) -> Option<Match<'_>> {
-        let segments = self.segments(path);
         let mut params = Vec::new();
-        let node = self.walk(&self.root, &segments, &mut params)?;
+        let node = self.walk(&self.root, self.start(path), &mut params)?;
         Some(Match {
             handlers: &node.handlers,
             params,
@@ -100,27 +134,26 @@ impl Router {
     fn walk<'n>(
         &self,
         node: &'n Node,
-        segments: &[&str],
-        params: &mut Vec<(String, String)>,
+        remaining: Option<&str>,
+        params: &mut Params,
     ) -> Option<&'n Node> {
-        let Some((first, rest)) = segments.split_first() else {
+        let Some(segment) = remaining.and_then(|r| self.next(r)) else {
             return (!node.handlers.is_empty()).then_some(node);
         };
 
-        if let Some((_, child)) = node
+        if let Ok(pos) = node
             .statics
-            .iter()
-            .find(|(k, _)| same(self.case_sensitive, k, first))
-            && let Some(found) = self.walk(child, rest, params)
+            .binary_search_by(|(k, _)| compare(self.case_sensitive, k, segment.value))
+            && let Some(found) = self.walk(&node.statics[pos].1, segment.rest, params)
         {
             return Some(found);
         }
 
-        if !first.is_empty()
+        if !segment.value.is_empty()
             && let Some((name, child)) = &node.param
         {
-            params.push((name.clone(), decode(first)));
-            if let Some(found) = self.walk(child, rest, params) {
+            params.push((name.clone(), decode(segment.value)));
+            if let Some(found) = self.walk(child, segment.rest, params) {
                 return Some(found);
             }
             params.pop();
@@ -129,23 +162,37 @@ impl Router {
         if let Some((name, child)) = &node.catch_all
             && !child.handlers.is_empty()
         {
-            params.push((name.clone(), decode(&segments.join("/"))));
+            params.push((name.clone(), decode(&self.catch_all_value(segment.tail))));
             return Some(child);
         }
 
         None
     }
+
+    fn catch_all_value<'p>(&self, tail: &'p str) -> std::borrow::Cow<'p, str> {
+        if self.strict_slash || !(tail.contains("//") || tail.ends_with('/')) {
+            return tail.into();
+        }
+        self.segments(tail).join("/").into()
+    }
 }
 
-fn same(case_sensitive: bool, a: &str, b: &str) -> bool {
+fn compare(case_sensitive: bool, a: &str, b: &str) -> Ordering {
     if case_sensitive {
-        a == b
+        a.cmp(b)
     } else {
-        a.eq_ignore_ascii_case(b)
+        let lower = |c: &u8| c.to_ascii_lowercase();
+        a.as_bytes()
+            .iter()
+            .map(lower)
+            .cmp(b.as_bytes().iter().map(lower))
     }
 }
 
 pub(crate) fn decode(raw: &str) -> String {
+    if !raw.contains('%') {
+        return raw.to_owned();
+    }
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -161,7 +208,7 @@ pub(crate) fn decode(raw: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 fn hex(b: u8) -> Option<u8> {
@@ -193,7 +240,12 @@ mod tests {
     }
 
     fn params(r: &Router, path: &str) -> Option<Vec<(String, String)>> {
-        r.find(path).map(|m| m.params)
+        r.find(path).map(|m| {
+            m.params
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect()
+        })
     }
 
     fn p(pairs: &[(&str, &str)]) -> Option<Vec<(String, String)>> {
@@ -254,5 +306,38 @@ mod tests {
     fn conflicting_param_names_panic() {
         let mut r = router(false, false);
         r.insert(Some(Method::POST), "/users/:user", 1);
+    }
+
+    #[test]
+    fn many_static_siblings() {
+        let mut r = Router::new(false, false);
+        for i in (0..60).rev() {
+            r.insert(Some(Method::GET), &format!("/api/Segment{i}/:id"), i);
+            r.insert(Some(Method::GET), &format!("/api/static{i}/leaf"), 100 + i);
+        }
+        for i in 0..60 {
+            let m = r.find(&format!("/API/segment{i}/7")).unwrap();
+            assert_eq!(m.handlers[0].1, i);
+            assert_eq!(&*m.params[0].0, "id");
+            assert_eq!(
+                r.find(&format!("/api/STATIC{i}/leaf")).unwrap().handlers[0].1,
+                100 + i
+            );
+        }
+        assert!(r.find("/api/segment60/7").is_none());
+        let mut strict = Router::new(true, true);
+        strict.insert(Some(Method::GET), "/a/B", 1);
+        strict.insert(Some(Method::GET), "/a/b", 2);
+        assert_eq!(strict.find("/a/b").unwrap().handlers[0].1, 2);
+        assert_eq!(strict.find("/a/B").unwrap().handlers[0].1, 1);
+    }
+
+    #[test]
+    fn catch_all_skips_empty_segments_unless_strict() {
+        let r = router(false, false);
+        assert_eq!(params(&r, "/files//a//b/"), p(&[("rest", "a/b")]));
+        let mut strict = Router::new(true, false);
+        strict.insert(Some(Method::GET), "/files/*rest", 0);
+        assert_eq!(params(&strict, "/files/a//b/"), p(&[("rest", "a//b/")]));
     }
 }

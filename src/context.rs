@@ -9,6 +9,7 @@ use hyper::{HeaderMap, Method, Request, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::router::Params;
 use crate::{Body, Error, Response, Result, RouteInfo};
 
 const JSON: &str = "application/json";
@@ -18,7 +19,7 @@ const TEXT: &str = "text/plain; charset=utf-8";
 pub struct Context {
     parts: Parts,
     body: Option<Incoming>,
-    params: Vec<(String, String)>,
+    params: Params,
     route: Option<Arc<RouteInfo>>,
     body_limit: usize,
 }
@@ -26,7 +27,7 @@ pub struct Context {
 impl Context {
     pub(crate) fn new(
         req: Request<Incoming>,
-        params: Vec<(String, String)>,
+        params: Params,
         route: Option<Arc<RouteInfo>>,
         body_limit: usize,
     ) -> Self {
@@ -127,7 +128,7 @@ impl Context {
         self.params
             .iter()
             .rev()
-            .find(|(k, _)| k == name)
+            .find(|(k, _)| &**k == name)
             .map(|(_, v)| v.clone())
     }
 

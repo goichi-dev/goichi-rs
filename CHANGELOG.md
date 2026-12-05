@@ -11,6 +11,10 @@ While the version is `0.0.x`, any release may contain breaking changes.
 ### Changed
 
 - The minimum Rust version is now 1.89, which `async-graphql` 7.2 requires.
+- Route matching finds a literal segment by binary search instead of scanning
+  every sibling, walks the path without collecting its segments, and copies a
+  parameter value once (no copy at all for its name), so large route tables and
+  routes with several parameters cost less per request.
 
 - **Breaking:** `Body` is now a boxed streaming body instead of
   `Full<Bytes>`, so responses can stream and carry trailers (needed for gRPC
