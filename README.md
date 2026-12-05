@@ -54,6 +54,15 @@ already trusts. goichi-rs adds the layer on top.
 - API reference generated from the routes: an OpenAPI 3 document at
   `/docs/openapi.json` and a page at `/docs` (Scalar, or Swagger UI).
 
+## Performance
+
+[goichi-bench](https://github.com/goichi-dev/goichi-bench#go-and-rust-goichi-goichi-rs-and-axum)
+measures goichi-rs against axum and the Go goichi on the same six REST routes.
+On its 2026-12-05 run goichi-rs was level with axum on most routes, about 8%
+ahead on three path parameters and on a JSON request body, and about 4% behind
+on a bare static route, while setting security headers on every response that
+axum does not. It spent 7–17% less server CPU per request than goichi.
+
 ## Planned
 
 Following goichi: more built-in middleware (rate limiting, timeout,
