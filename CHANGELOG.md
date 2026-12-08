@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-08
+
 ### Added
 
 - `goichi::http` re-exports the `http` crate, so types such as
