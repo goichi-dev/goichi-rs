@@ -23,11 +23,14 @@
 //! ```
 
 mod app;
+mod apptest;
 mod body;
 mod chain;
 mod context;
+mod cookie;
 mod docs;
 mod error;
+mod file;
 #[cfg(feature = "graphql")]
 mod graphql;
 pub mod middleware;
@@ -36,14 +39,17 @@ mod mount;
 pub mod mqtt;
 #[cfg(feature = "proxy")]
 pub mod proxy;
+mod redirect;
 mod route;
 mod router;
+pub mod sse;
 pub mod ws;
 
 pub use app::{App, Config, Group, RoutingConfig};
 pub use body::{Body, BoxError};
 pub use chain::{BoxFuture, Middleware, Next};
 pub use context::{Context, Reply};
+pub use cookie::{Cookie, SameSite};
 pub use docs::Docs;
 pub use error::{Error, Result};
 pub use hyper::{Method, StatusCode};

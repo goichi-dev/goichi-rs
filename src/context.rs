@@ -8,6 +8,7 @@ use hyper::http::request::Parts;
 use hyper::{HeaderMap, Method, Request, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tokio::sync::watch;
 
 use crate::router::Params;
 use crate::{Body, Error, Response, Result, RouteInfo};
@@ -22,6 +23,7 @@ pub struct Context {
     params: Params,
     route: Option<Arc<RouteInfo>>,
     body_limit: usize,
+    shutdown: watch::Receiver<bool>,
 }
 
 impl Context {
@@ -30,6 +32,7 @@ impl Context {
         params: Params,
         route: Option<Arc<RouteInfo>>,
         body_limit: usize,
+        shutdown: watch::Receiver<bool>,
     ) -> Self {
         let (parts, body) = req.into_parts();
         Self {
@@ -38,7 +41,12 @@ impl Context {
             params,
             route,
             body_limit,
+            shutdown,
         }
+    }
+
+    pub(crate) fn shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown.clone()
     }
 
     /// A query-string parameter, decoded. When the name repeats, the first

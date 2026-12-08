@@ -974,6 +974,7 @@ dependencies = [
  "http 1.6.0",
  "http-body 1.1.0",
  "http-body-util",
+ "httpdate",
  "hyper 1.13.0",
  "hyper-util",
  "prost",
