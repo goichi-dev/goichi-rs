@@ -26,7 +26,9 @@ While the version is `0.0.x`, any release may contain breaking changes.
   cut. The default is 30 seconds.
 - `Compress` middleware: gzip or deflate by `Accept-Encoding` q-values for
   complete bodies and for files from `send_file` / `download` (compressed as
-  they stream, never read whole) of at least 1024 bytes with a compressible
+  they stream, never read whole, one chunk at a time on tokio's blocking pool
+  so the async threads stay free; a client that disconnects stops the work
+  after the chunk in progress) of at least 1024 bytes with a compressible
   type; skips other streaming bodies, `text/event-stream`, `HEAD`, `Range` /
   `If-Range` requests, `1xx`/`204`/`206`/`304`, `Content-Range`, existing
   `Content-Encoding` and `Cache-Control: no-transform`; adds
