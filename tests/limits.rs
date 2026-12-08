@@ -646,3 +646,91 @@ async fn file_ranges_and_conditionals_stay_identity() {
         assert_eq!(header(&res, "accept-ranges"), Some("bytes"), "{path}");
     }
 }
+
+fn slow_file(tag: &str, lines: u64) -> Dir {
+    let dir = std::env::temp_dir().join(format!("goichi-compress-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut data = Vec::new();
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    for _ in 0..lines {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        data.extend_from_slice(format!("{} {}\n", x % 100_000, x % 977).as_bytes());
+    }
+    std::fs::write(dir.join("data.txt"), data).unwrap();
+    Dir(dir)
+}
+
+fn slow_app(root: std::path::PathBuf) -> App {
+    let mut app = App::new();
+    app.wrap(Compress::new().level(9));
+    app.get("/ping", |c: Context| async move { c.text("pong") });
+    app.get("/files/*path", move |c: Context| {
+        let root = root.clone();
+        async move {
+            let path = c.param("path").unwrap_or_default();
+            c.send_file(&root, &path).await
+        }
+    });
+    app
+}
+
+#[tokio::test]
+async fn runtime_stays_responsive_while_a_file_is_compressed() {
+    let dir = slow_file("responsive", 1_500_000);
+    let addr = start(slow_app(dir.0.clone())).await;
+
+    let download = tokio::spawn(async move {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(
+                b"GET /files/data.txt HTTP/1.1\r\nHost: t\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        raw.len()
+    });
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut worst = Duration::ZERO;
+    let mut pings = 0;
+    while !download.is_finished() {
+        let started = Instant::now();
+        assert_eq!(send(addr, "GET", "/ping", &[]).await.body, "pong");
+        worst = worst.max(started.elapsed());
+        pings += 1;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let received = download.await.unwrap();
+    eprintln!("pings {pings}, worst ping {worst:?}, gzip bytes {received}");
+    assert!(received > 1000);
+    assert!(
+        pings >= 5,
+        "only {pings} pings answered during the download"
+    );
+    assert!(worst < Duration::from_millis(50), "worst ping {worst:?}");
+}
+
+#[tokio::test]
+async fn client_disconnect_mid_download_is_harmless() {
+    let dir = slow_file("disconnect", 1_500_000);
+    let addr = start(slow_app(dir.0.clone())).await;
+
+    for _ in 0..5 {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /files/data.txt HTTP/1.1\r\nHost: t\r\nAccept-Encoding: gzip\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("content-encoding: gzip"));
+        drop(stream);
+    }
+    let started = Instant::now();
+    assert_eq!(send(addr, "GET", "/ping", &[]).await.body, "pong");
+    assert!(started.elapsed() < Duration::from_millis(200));
+}

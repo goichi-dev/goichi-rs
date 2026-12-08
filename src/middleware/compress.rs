@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
@@ -11,6 +12,7 @@ use hyper::header::{
     CONTENT_TYPE, ETAG, HeaderMap, HeaderValue, IF_RANGE, RANGE, VARY,
 };
 use hyper::{Method, StatusCode};
+use tokio::task::{JoinHandle, spawn_blocking};
 
 use crate::{Body, BoxError, BoxFuture, Context, Middleware, Next, Response, Result};
 
@@ -32,8 +34,14 @@ const BLOCKING_SIZE: usize = 256 * 1024;
 ///   a body that would not get smaller is sent as it is;
 /// - files streamed from disk by `send_file` and `download`, which are
 ///   compressed chunk by chunk as they are sent, never read into memory
-///   whole. Downloads are compressed too: browsers and HTTP clients undo a
+///   whole. Each chunk is compressed on tokio's blocking thread pool, one at
+///   a time, so a large download does not hold up other requests; when the
+///   client goes away, the work stops after the chunk in progress.
+///   Downloads are compressed too: browsers and HTTP clients undo a
 ///   `Content-Encoding` before saving, so the saved file is unchanged.
+///
+/// In-memory bodies of 256 KiB or more are compressed on the blocking pool
+/// as well; smaller ones are compressed in place.
 ///
 /// Left alone: every other streaming body built with `Body::new`
 /// (server-sent events, WebSocket upgrades, gRPC, proxied responses),
@@ -131,10 +139,8 @@ impl Middleware for Compress {
                     return Ok(res);
                 };
                 let body = std::mem::take(res.body_mut());
-                *res.body_mut() = Body::new(EncodeBody {
-                    inner: body,
-                    encoder: Some(Encoder::new(coding, this.level)),
-                });
+                *res.body_mut() =
+                    Body::new(EncodeBody::new(body, Encoder::new(coding, this.level)));
                 mark_encoded(res.headers_mut(), coding);
                 return Ok(res);
             }
@@ -216,9 +222,26 @@ impl Encoder {
     }
 }
 
+type Encoded = (Option<Encoder>, std::io::Result<Bytes>);
+
+enum State {
+    Ready(Encoder),
+    Busy(JoinHandle<Encoded>),
+    Done,
+}
+
 struct EncodeBody {
     inner: Body,
-    encoder: Option<Encoder>,
+    state: State,
+}
+
+impl EncodeBody {
+    fn new(inner: Body, encoder: Encoder) -> Self {
+        Self {
+            inner,
+            state: State::Ready(encoder),
+        }
+    }
 }
 
 impl http_body::Body for EncodeBody {
@@ -231,42 +254,64 @@ impl http_body::Body for EncodeBody {
     ) -> Poll<Option<std::result::Result<Frame<Bytes>, BoxError>>> {
         let this = &mut *self;
         loop {
-            let Some(encoder) = this.encoder.as_mut() else {
-                return Poll::Ready(None);
-            };
-            match Pin::new(&mut this.inner).poll_frame(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Some(Err(err))) => {
-                    this.encoder = None;
-                    return Poll::Ready(Some(Err(err)));
-                }
-                Poll::Ready(Some(Ok(frame))) => {
-                    let Ok(data) = frame.into_data() else {
-                        continue;
+            match &mut this.state {
+                State::Done => return Poll::Ready(None),
+                State::Busy(task) => {
+                    let outcome = match Pin::new(task).poll(cx) {
+                        Poll::Pending => return Poll::Pending,
+                        Poll::Ready(outcome) => outcome,
                     };
-                    match encoder.write(&data) {
+                    let (encoder, result) = match outcome {
+                        Ok(done) => done,
+                        Err(err) => {
+                            this.state = State::Done;
+                            return Poll::Ready(Some(Err(err.into())));
+                        }
+                    };
+                    this.state = encoder.map_or(State::Done, State::Ready);
+                    match result {
                         Ok(out) if out.is_empty() => continue,
                         Ok(out) => return Poll::Ready(Some(Ok(Frame::data(out)))),
                         Err(err) => {
-                            this.encoder = None;
+                            this.state = State::Done;
                             return Poll::Ready(Some(Err(err.into())));
                         }
                     }
                 }
-                Poll::Ready(None) => {
-                    let encoder = this.encoder.take().expect("encoder present");
-                    return Poll::Ready(match encoder.finish() {
-                        Ok(out) if out.is_empty() => None,
-                        Ok(out) => Some(Ok(Frame::data(out))),
-                        Err(err) => Some(Err(err.into())),
-                    });
-                }
+                State::Ready(_) => match Pin::new(&mut this.inner).poll_frame(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Some(Err(err))) => {
+                        this.state = State::Done;
+                        return Poll::Ready(Some(Err(err)));
+                    }
+                    Poll::Ready(Some(Ok(frame))) => {
+                        let Ok(data) = frame.into_data() else {
+                            continue;
+                        };
+                        let State::Ready(mut encoder) =
+                            std::mem::replace(&mut this.state, State::Done)
+                        else {
+                            unreachable!()
+                        };
+                        this.state = State::Busy(spawn_blocking(move || {
+                            let result = encoder.write(&data);
+                            (Some(encoder), result)
+                        }));
+                    }
+                    Poll::Ready(None) => {
+                        let State::Ready(encoder) = std::mem::replace(&mut this.state, State::Done)
+                        else {
+                            unreachable!()
+                        };
+                        this.state = State::Busy(spawn_blocking(move || (None, encoder.finish())));
+                    }
+                },
             }
         }
     }
 
     fn is_end_stream(&self) -> bool {
-        self.encoder.is_none()
+        matches!(self.state, State::Done)
     }
 }
 
@@ -574,10 +619,10 @@ mod tests {
             let line: String = (0..2000).map(|j| format!("{} ", i * 7919 + j)).collect();
             Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(line)))
         });
-        let mut body = EncodeBody {
-            inner: Body::file(StreamBody::new(source)),
-            encoder: Some(Encoder::new(Coding::Gzip, 6)),
-        };
+        let mut body = EncodeBody::new(
+            Body::file(StreamBody::new(source)),
+            Encoder::new(Coding::Gzip, 6),
+        );
         let mut out = Vec::new();
         for _ in 0..3 {
             let frame = body.frame().await.unwrap().unwrap();
@@ -592,10 +637,10 @@ mod tests {
         let source = futures_util::stream::iter((0..50u64).map(|i| {
             Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(format!("chunk {i};"))))
         }));
-        let body = EncodeBody {
-            inner: Body::file(StreamBody::new(source)),
-            encoder: Some(Encoder::new(Coding::Deflate, 6)),
-        };
+        let body = EncodeBody::new(
+            Body::file(StreamBody::new(source)),
+            Encoder::new(Coding::Deflate, 6),
+        );
         let encoded = body.collect().await.unwrap().to_bytes();
         let mut decoded = String::new();
         flate2::read::ZlibDecoder::new(&encoded[..])
@@ -603,6 +648,65 @@ mod tests {
             .unwrap();
         let expected: String = (0..50).map(|i| format!("chunk {i};")).collect();
         assert_eq!(decoded, expected);
+    }
+
+    fn counted_source(pulled: std::sync::Arc<std::sync::atomic::AtomicUsize>, size: usize) -> Body {
+        use futures_util::StreamExt;
+        let source = futures_util::stream::iter(0..u64::MAX).map(move |i| {
+            pulled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut line = String::with_capacity(size + 32);
+            let mut n = i;
+            while line.len() < size {
+                n = n
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                line.push_str(&format!("{} ", n >> 40));
+            }
+            Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(line)))
+        });
+        Body::file(http_body_util::StreamBody::new(source))
+    }
+
+    #[tokio::test]
+    async fn compression_runs_off_the_async_thread() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let pulled = Arc::new(AtomicUsize::new(0));
+        let mut body = EncodeBody::new(
+            counted_source(pulled, 4 * 1024 * 1024),
+            Encoder::new(Coding::Gzip, 9),
+        );
+        let waker = futures_util::task::noop_waker();
+        let mut cx = TaskContext::from_waker(&waker);
+        let first = http_body::Body::poll_frame(Pin::new(&mut body), &mut cx);
+        assert!(
+            first.is_pending(),
+            "chunk was compressed on the async thread"
+        );
+        assert!(matches!(body.state, State::Busy(_)));
+    }
+
+    #[tokio::test]
+    async fn dropping_the_body_stops_the_work() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use http_body_util::BodyExt;
+
+        let pulled = Arc::new(AtomicUsize::new(0));
+        let mut body = EncodeBody::new(
+            counted_source(pulled.clone(), 64 * 1024),
+            Encoder::new(Coding::Gzip, 6),
+        );
+        for _ in 0..3 {
+            body.frame().await.unwrap().unwrap();
+        }
+        drop(body);
+        let at_drop = pulled.load(Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(pulled.load(Ordering::SeqCst), at_drop);
+        assert!(at_drop < 200, "pulled {at_drop}");
     }
 
     #[test]
