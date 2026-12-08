@@ -26,6 +26,7 @@ mod app;
 mod apptest;
 mod body;
 mod chain;
+mod conn;
 mod context;
 mod cookie;
 mod docs;

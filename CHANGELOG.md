@@ -26,6 +26,28 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - `App::https_redirect(port)`: an app for the plain port that answers every
   request with `308` to the same host, path and query over HTTPS, refusing
   malformed hosts with `400`.
+- Connection limits against denial of service, as new `Config` fields:
+  `read_timeout` (60 s for a client to send its request headers, counted from
+  accepting a new connection, and separately for the whole body read by
+  `Context::body` / `Context::bind_json`, which then fails with
+  `408 {"error":"request timeout"}`; stops slowloris), `write_timeout` (60 s
+  for each write blocked by a client that does not read, so long downloads
+  and quiet SSE streams are not cut), `idle_timeout` (120 s between requests
+  on keep-alive HTTP/1.1 and HTTP/2 connections) and `max_connections`
+  (10 000, TLS handshakes in progress included; at the limit the server stops
+  accepting and new clients wait in the operating system's backlog). The
+  defaults match goichi's `ReadTimeout` / `WriteTimeout` / `IdleTimeout`.
+  The timers stop while a request is being handled, and upgraded connections
+  (WebSocket) are not subject to the read or idle deadline.
+
+### Changed
+
+- Every connection now gets the default timeouts and connection limit above;
+  before, a connection could stay open, idle or trickling bytes, for ever.
+  `App::with_config` panics when any of the four new fields is zero: they
+  cannot be switched off.
+- A failed `accept` waits 50 ms before trying again instead of spinning, so
+  running out of file descriptors does not burn a CPU core.
 
 ## [0.0.3] - 2026-12-08
 

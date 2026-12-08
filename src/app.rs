@@ -2,6 +2,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::body::Incoming;
@@ -11,15 +12,18 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, compose};
+use crate::conn::{ActiveBody, ConnState, Guarded, Limits};
 use crate::context::with_body;
 use crate::docs::Docs;
 use crate::route::{GroupEntry, Route, RouteEntry, RouteInfo};
 use crate::router::{Params, Router};
 use crate::tls::TlsInfo;
 use crate::{BoxFuture, Context, Middleware, Response, Result};
+
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
 const SECURITY_HEADERS: [(&str, &str); 4] = [
     ("x-content-type-options", "nosniff"),
@@ -47,6 +51,25 @@ pub struct Config {
     pub routing: RoutingConfig,
     /// The largest request body a handler may read, in bytes.
     pub body_limit: usize,
+    /// How long a client may take to send a request: from the first byte
+    /// to the end of its headers (and, on a new connection, from accepting
+    /// it), and separately the whole body read by `Context::body` or
+    /// `Context::bind_json`. Defeats slowloris-style trickling. The default
+    /// is 60 seconds, as goichi's `ReadTimeout`.
+    pub read_timeout: Duration,
+    /// How long one write to the client may stay blocked because the client
+    /// is not reading. It applies to each write, not to the whole response,
+    /// so long downloads and quiet server-sent event streams are not cut.
+    /// The default is 60 seconds, as goichi's `WriteTimeout`.
+    pub write_timeout: Duration,
+    /// How long a connection may sit idle between requests before it is
+    /// closed. The default is 120 seconds, as goichi's `IdleTimeout`.
+    pub idle_timeout: Duration,
+    /// The most connections served at once, TLS handshakes in progress
+    /// included. When it is reached the server stops accepting until one
+    /// closes; new clients wait in the operating system's backlog. The
+    /// default is 10 000.
+    pub max_connections: usize,
 }
 
 impl Default for Config {
@@ -54,6 +77,10 @@ impl Default for Config {
         Self {
             routing: RoutingConfig::default(),
             body_limit: 4 * 1024 * 1024,
+            read_timeout: Duration::from_secs(60),
+            write_timeout: Duration::from_secs(60),
+            idle_timeout: Duration::from_secs(120),
+            max_connections: 10_000,
         }
     }
 }
@@ -68,6 +95,8 @@ pub struct App {
     #[cfg(feature = "mqtt")]
     mqtt: Vec<crate::mqtt::Mqtt>,
     body_limit: usize,
+    limits: Limits,
+    max_connections: usize,
     pub(crate) tester: Option<Arc<Server>>,
 }
 
@@ -333,8 +362,35 @@ impl App {
     }
 
     /// Creates an application with the given settings.
+    ///
+    /// # Panics
+    ///
+    /// When `read_timeout`, `write_timeout`, `idle_timeout` or
+    /// `max_connections` is zero: none of them may be switched off.
     pub fn with_config(config: Config) -> Self {
+        assert!(
+            !config.read_timeout.is_zero(),
+            "Config: read_timeout must be greater than zero"
+        );
+        assert!(
+            !config.write_timeout.is_zero(),
+            "Config: write_timeout must be greater than zero"
+        );
+        assert!(
+            !config.idle_timeout.is_zero(),
+            "Config: idle_timeout must be greater than zero"
+        );
+        assert!(
+            config.max_connections > 0,
+            "Config: max_connections must be greater than zero"
+        );
         Self {
+            limits: Limits {
+                read: config.read_timeout,
+                write: config.write_timeout,
+                idle: config.idle_timeout,
+            },
+            max_connections: config.max_connections,
             router: Router::new(config.routing.strict_slash, config.routing.case_sensitive),
             routes: Vec::new(),
             groups: Vec::new(),
@@ -481,15 +537,27 @@ impl App {
         for broker in std::mem::take(&mut self.mqtt) {
             broker.start()?;
         }
+        let slots = Arc::new(Semaphore::new(self.max_connections));
         let server = Arc::new(Server::build(self));
         let shutdown = tokio::signal::ctrl_c();
         tokio::pin!(shutdown);
         loop {
+            let slot = tokio::select! {
+                slot = slots.clone().acquire_owned() => match slot {
+                    Ok(slot) => slot,
+                    Err(_) => return Ok(()),
+                },
+                _ = &mut shutdown => {
+                    server.shutdown.send_replace(true);
+                    return Ok(());
+                }
+            };
             let (stream, peer) = tokio::select! {
                 accepted = listener.accept() => match accepted {
                     Ok(accepted) => accepted,
                     Err(err) => {
                         eprintln!("goichi: accept failed: {err}");
+                        tokio::time::sleep(ACCEPT_BACKOFF).await;
                         continue;
                     }
                 },
@@ -501,7 +569,11 @@ impl App {
             let _ = stream.set_nodelay(true);
             match &tls {
                 None => {
-                    tokio::spawn(serve_connection(server.clone(), stream, peer, None));
+                    let server = server.clone();
+                    tokio::spawn(async move {
+                        serve_connection(server, stream, peer, None).await;
+                        drop(slot);
+                    });
                 }
                 #[cfg(feature = "tls")]
                 Some(acceptor) => {
@@ -511,6 +583,7 @@ impl App {
                         if let Some((stream, info)) = acceptor.accept(stream, peer).await {
                             serve_connection(server, stream, peer, Some(Arc::new(info))).await;
                         }
+                        drop(slot);
                     });
                 }
                 #[cfg(not(feature = "tls"))]
@@ -541,13 +614,23 @@ pub(crate) async fn serve_connection<I>(
 ) where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    let state = ConnState::new(server.limits);
+    let io = Guarded::new(io, state.clone());
     let service = service_fn(move |mut req: Request<Incoming>| {
+        let active = state.begin();
         req.extensions_mut().insert(RemoteAddr(peer));
         if let Some(tls) = &tls {
             req.extensions_mut().insert(tls.clone());
         }
         let server = server.clone();
-        async move { Ok::<_, Infallible>(server.handle(req).await) }
+        let state = state.clone();
+        async move {
+            let res = server.handle(req).await;
+            if res.status() == StatusCode::SWITCHING_PROTOCOLS {
+                state.upgrade();
+            }
+            Ok::<_, Infallible>(res.map(|body| ActiveBody::new(body, active)))
+        }
     });
     let _ = auto::Builder::new(TokioExecutor::new())
         .serve_connection_with_upgrades(TokioIo::new(io), service)
@@ -600,6 +683,7 @@ struct CompiledRoute {
 }
 
 pub(crate) struct Server {
+    limits: Limits,
     router: Router,
     routes: Vec<CompiledRoute>,
     middleware: Arc<[BoxMiddleware]>,
@@ -655,6 +739,7 @@ impl Server {
             .collect();
         let (shutdown, shutdown_rx) = watch::channel(false);
         Self {
+            limits: app.limits,
             router: app.router,
             routes,
             middleware: app.middleware.into(),
@@ -679,6 +764,7 @@ impl Server {
             params,
             route,
             self.body_limit,
+            self.limits.read,
             self.shutdown_rx.clone(),
         );
         let mut res = Next::new(self.middleware.clone(), endpoint).run(ctx).await;

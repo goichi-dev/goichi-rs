@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use goichi::sse::SseEvent;
 use goichi::tls::TlsConfig;
 use goichi::ws::{Message, WebSocket};
-use goichi::{App, Context, Cookie};
+use goichi::{App, Config, Context, Cookie};
 use http::{Request, StatusCode, Version};
 use http_body_util::{BodyExt, Empty};
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -286,6 +286,30 @@ async fn stalled_handshakes_time_out_without_blocking_others() {
         assert!(matches!(closed, Ok(0) | Err(_)), "{closed:?}");
     }
     assert!(started.elapsed() >= Duration::from_millis(250));
+}
+
+#[tokio::test]
+async fn stalled_handshakes_hold_a_connection_slot_until_they_time_out() {
+    let mut app = App::with_config(Config {
+        max_connections: 2,
+        ..Config::default()
+    });
+    app.get("/ping", |c: Context| async move { c.text("pong") });
+    let addr = start_tls(app, tls().handshake_timeout(Duration::from_millis(400))).await;
+
+    let _silent = TcpStream::connect(addr).await.unwrap();
+    let _other = TcpStream::connect(addr).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let started = Instant::now();
+    let res = get_h1(connect(addr, &[b"http/1.1"]).await, "/ping").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body, "pong");
+    assert!(
+        started.elapsed() >= Duration::from_millis(250),
+        "a third connection was served past the cap"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
 }
 
 #[tokio::test]
