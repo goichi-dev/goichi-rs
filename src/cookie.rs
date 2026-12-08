@@ -160,19 +160,21 @@ impl Cookie {
 }
 
 impl Context {
-    /// Whether the request reached the client side over HTTPS: its URI
-    /// carries the `https` scheme (as HTTP/2 requests over TLS do), or the
-    /// first `X-Forwarded-Proto` value is `https`, as a proxy that terminated
-    /// TLS sets it.
+    /// Whether the request reached the client side over HTTPS: it arrived
+    /// on a TLS connection served by `App::listen_tls` (which cannot be
+    /// faked), its URI carries the `https` scheme (as HTTP/2 requests over
+    /// TLS do), or the first `X-Forwarded-Proto` value is `https`, as a
+    /// proxy that terminated TLS sets it.
     ///
-    /// Both are sent by the client unless a proxy in front of the app
-    /// replaces them, so a client can claim HTTPS over plain HTTP. goichi
-    /// uses this only to add protection (`Secure` cookies), which a false
-    /// claim cannot weaken. Do not use it to allow anything, such as
-    /// accepting a login only over HTTPS, unless every request reaches the
-    /// app through a proxy that sets `X-Forwarded-Proto` itself.
+    /// On plain connections the last two are sent by the client unless a
+    /// proxy in front of the app replaces them, so a client can claim HTTPS
+    /// over plain HTTP. goichi uses this only to add protection (`Secure`
+    /// cookies), which a false claim cannot weaken. Do not use it to allow
+    /// anything, such as accepting a login only over HTTPS, unless every
+    /// request reaches the app through a proxy that sets
+    /// `X-Forwarded-Proto` itself, or check `Context::tls` instead.
     pub fn is_https(&self) -> bool {
-        if self.uri().scheme_str() == Some("https") {
+        if self.tls().is_some() || self.uri().scheme_str() == Some("https") {
             return true;
         }
         self.header("x-forwarded-proto")

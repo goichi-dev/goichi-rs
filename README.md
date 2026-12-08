@@ -55,6 +55,10 @@ already trusts. goichi-rs adds the layer on top.
   async-graphql; resolvers read the verified `Claims` from the context.
 - gRPC (feature `grpc`): `app.grpc(tonic_service)` behind the same
   middleware; a rejected token reaches the client as `UNAUTHENTICATED`.
+- HTTPS (feature `tls`): `app.listen_tls(":443", TlsConfig::from_pem_files(..)?)`
+  with rustls, HTTP/2 and HTTP/1.1 through ALPN, TLS 1.2+ only, a handshake
+  timeout, optional client certificates, HSTS on TLS responses, and
+  `App::https_redirect` for the plain port.
 - WebSocket routes (`app.ws`) that go through the same middleware as REST, so
   one `Jwt` protects both; browsers can pass the token as a query parameter.
 - API reference generated from the routes: an OpenAPI 3 document at
@@ -324,9 +328,11 @@ for a name that is not a token, a value with characters a cookie cannot carry
 (encode such values first), name and value over 4096 bytes, or a path or domain
 with a control character or `;`. A response carries one cookie per name.
 
-HTTPS is detected from the request URI's scheme or the first
-`X-Forwarded-Proto` value (`c.is_https()`). Clients can send that header, so it
-is only used to add protection and never to allow anything.
+HTTPS is detected from a TLS connection served by `listen_tls` (which cannot
+be faked), the request URI's scheme or the first `X-Forwarded-Proto` value
+(`c.is_https()`). On plain connections clients can send that header, so it is
+only used to add protection and never to allow anything; check `c.tls()` when
+you need the real thing.
 
 ## Files
 
@@ -378,6 +384,46 @@ refused with `400`. `redirect_external` needs an `http` or `https` URL whose
 host (and port, when the entry gives one) is on the allow list, and refuses
 user information, `\`, `@`, `%` and non-ASCII characters in the authority. Only
 `301`, `302`, `303`, `307` and `308` are accepted.
+
+## HTTPS
+
+Enable the `tls` feature and serve TLS yourself, no proxy needed:
+
+```toml
+goichi = { version = "0.0.3", features = ["tls"] }
+```
+
+```rust
+use goichi::tls::TlsConfig;
+
+let tls = TlsConfig::from_pem_files("cert.pem", "key.pem")?;   // or from_pem(bytes, bytes)
+tokio::try_join!(
+    App::https_redirect(443).listen(":80"),     // 308 to https://same-host/same-path
+    app.listen_tls(":443", tls),
+)?;
+```
+
+- rustls with the `aws-lc-rs` provider (post-quantum key exchange preferred),
+  TLS 1.3 and 1.2 only, rustls' default cipher suites, ALPN `h2` and
+  `http/1.1`, no 0-RTT. A key that does not match the certificate, or an
+  unreadable PEM, is an error from `from_pem*`, before the server starts.
+- A client has 10 seconds (`handshake_timeout`) to finish the handshake; a
+  stalled or failed handshake only drops that connection, and failures are
+  reported at most once a minute so scanners cannot flood the log.
+- On TLS connections `c.tls()` is `Some` (negotiated ALPN, SNI host name),
+  `c.is_https()` is `true` without trusting any header, cookies get `Secure`,
+  and responses get `Strict-Transport-Security: max-age=63072000;
+  includeSubDomains` unless the handler set its own (`.hsts(None)` turns it
+  off; `preload` is left out on purpose).
+- `.client_ca_pem(ca)` requires client certificates signed by that CA (mutual
+  TLS). `TlsConfig::from_rustls(server_config)` takes a `rustls::ServerConfig`
+  you built yourself.
+- `App::https_redirect(port)` checks the request's host strictly and answers
+  `400` to anything else, so the redirect cannot be pointed elsewhere.
+
+Building the `tls` feature compiles `aws-lc-sys`, which needs a C compiler (on
+Windows with the GNU toolchain, a working MinGW `gcc` on `PATH`). See
+[`examples/tls.rs`](examples/tls.rs).
 
 ## Server-sent events
 

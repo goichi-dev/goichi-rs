@@ -81,7 +81,7 @@ async fn exchange(server: Arc<Server>, mut req: Request<Body>) -> io::Result<Res
         req.headers_mut().insert(HOST, host);
     }
     let (client, server_io) = tokio::io::duplex(64 * 1024);
-    tokio::spawn(serve_connection(server, server_io, TEST_PEER));
+    tokio::spawn(serve_connection(server, server_io, TEST_PEER, None));
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(client))
         .await
         .map_err(io::Error::other)?;

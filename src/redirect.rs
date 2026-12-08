@@ -63,6 +63,69 @@ fn located(location: &str, status: StatusCode) -> Result<Response> {
     Ok(res)
 }
 
+pub(crate) fn to_https(c: &Context, https_port: u16) -> Response {
+    let authority = c
+        .uri()
+        .authority()
+        .map(|a| a.as_str())
+        .or_else(|| c.header("host"));
+    let Some(host) = authority.and_then(https_host) else {
+        return crate::context::json_error(StatusCode::BAD_REQUEST, "invalid host");
+    };
+    let path = c
+        .uri()
+        .path_and_query()
+        .map(|p| p.as_str())
+        .filter(|p| p.starts_with('/'))
+        .unwrap_or("/");
+    let location = if https_port == 443 {
+        format!("https://{host}{path}")
+    } else {
+        format!("https://{host}:{https_port}{path}")
+    };
+    located(&location, StatusCode::PERMANENT_REDIRECT)
+        .unwrap_or_else(|_| crate::context::json_error(StatusCode::BAD_REQUEST, "invalid host"))
+}
+
+fn https_host(authority: &str) -> Option<&str> {
+    if authority.contains('@') {
+        return None;
+    }
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let inner = &rest[..end];
+        let after = &rest[end + 1..];
+        if !(after.is_empty() || valid_port(after.strip_prefix(':')?)) {
+            return None;
+        }
+        inner.parse::<std::net::Ipv6Addr>().ok()?;
+        &authority[..end + 2]
+    } else {
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        if port.is_some_and(|p| !valid_port(p)) {
+            return None;
+        }
+        host
+    };
+    let plain = host.trim_start_matches('[').trim_end_matches(']');
+    let ok = !host.is_empty()
+        && host.len() <= 253
+        && (host.starts_with('[')
+            || plain
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'))
+        && !plain.starts_with('.')
+        && !plain.starts_with('-');
+    ok.then_some(host)
+}
+
+fn valid_port(port: &str) -> bool {
+    !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn check_status(status: StatusCode) -> Result<()> {
     match status.as_u16() {
         301 | 302 | 303 | 307 | 308 => Ok(()),
@@ -339,6 +402,41 @@ mod tests {
     fn external_with_no_allowed_hosts_refuses_everything() {
         assert!(check_external_url("https://example.com/", &[]).is_err());
         assert!(check_external_url("https://example.com/", &[""]).is_err());
+    }
+
+    #[test]
+    fn https_host_is_strict() {
+        for (input, host) in [
+            ("example.com", "example.com"),
+            ("example.com:8080", "example.com"),
+            ("EXAMPLE.com", "EXAMPLE.com"),
+            ("127.0.0.1:80", "127.0.0.1"),
+            ("[::1]:8080", "[::1]"),
+            ("[2001:db8::1]", "[2001:db8::1]"),
+        ] {
+            assert_eq!(https_host(input), Some(host), "{input}");
+        }
+        for bad in [
+            "",
+            "evil.com@good.com",
+            "good.com/evil",
+            r"good.com\evil",
+            "good.com:abc",
+            "good.com:",
+            "good.com:123456",
+            "[::1",
+            "[nothex]",
+            "[::1]x",
+            ".evil",
+            "-evil",
+            "a b",
+            "good.com%2fevil",
+            "good.com?x",
+            "good.com#x",
+        ] {
+            assert_eq!(https_host(bad), None, "{bad}");
+        }
+        assert_eq!(https_host(&"a".repeat(254)), None);
     }
 
     #[test]

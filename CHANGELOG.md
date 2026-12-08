@@ -8,6 +8,25 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- HTTPS served by the app (feature `tls`, rustls + tokio-rustls with the
+  `aws-lc-rs` provider): `App::listen_tls` / `App::serve_tls` with a
+  `TlsConfig` from PEM files, PEM bytes or a prebuilt `rustls::ServerConfig`.
+  TLS 1.3 and 1.2 only, ALPN `h2` and `http/1.1`, a 10-second handshake
+  timeout, optional client certificates (`client_ca_pem`), and certificate /
+  key mismatches reported at startup. Failed handshakes drop only their
+  connection and are logged at most once a minute.
+- `Context::tls` returns the connection's `TlsInfo` (ALPN, SNI host name);
+  `Context::is_https` is `true` on TLS connections without looking at headers,
+  so cookies get `Secure` there. Responses on TLS connections carry
+  `Strict-Transport-Security: max-age=63072000; includeSubDomains` unless the
+  handler set one (`TlsConfig::hsts` changes or removes it); plain connections
+  never get it.
+- `App::https_redirect(port)`: an app for the plain port that answers every
+  request with `308` to the same host, path and query over HTTPS, refusing
+  malformed hosts with `400`.
+
 ## [0.0.3] - 2026-12-08
 
 ### Added

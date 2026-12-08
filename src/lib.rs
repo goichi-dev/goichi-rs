@@ -43,6 +43,7 @@ mod redirect;
 mod route;
 mod router;
 pub mod sse;
+pub mod tls;
 pub mod ws;
 
 pub use app::{App, Config, Group, RoutingConfig};
