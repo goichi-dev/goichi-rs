@@ -18,6 +18,7 @@ bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 getrandom = "0.4.3"
 hmac = "0.13.0"
+http = "1.6.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
 httpdate = "1.0.3"

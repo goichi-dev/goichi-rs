@@ -52,6 +52,7 @@ pub use context::{Context, Reply};
 pub use cookie::{Cookie, SameSite};
 pub use docs::Docs;
 pub use error::{Error, Result};
+pub use http;
 pub use hyper::{Method, StatusCode};
 #[cfg(feature = "mcp")]
 pub use rmcp;
