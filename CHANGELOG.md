@@ -8,6 +8,27 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `RateLimit` middleware: per-client limits (`limit` per `window`, refilled
+  evenly, configurable `burst`) answered with `429 {"error":"too many
+  requests"}` and `Retry-After`. Clients are keyed by the TCP peer address,
+  never by `X-Forwarded-For` / `X-Real-IP` unless the peer is listed in
+  `trusted_proxies` (then the rightmost untrusted hop); IPv6 is grouped by
+  `/64`; `key` takes a custom key function. Idle entries expire and the number
+  of tracked clients is capped (`max_keys`, 100 000), so a flood from many
+  addresses cannot exhaust memory. The default is 100 requests per minute.
+- `Timeout` middleware: `503 {"error":"request timeout"}` when the response
+  head is not ready in time; the handler's task is aborted and can never send
+  a second response. Streaming bodies (SSE, WebSocket, gRPC, files) are not
+  cut. The default is 30 seconds.
+- `Compress` middleware: gzip or deflate by `Accept-Encoding` q-values for
+  complete bodies of at least 1024 bytes with a compressible type; skips
+  streaming bodies, `text/event-stream`, `HEAD`, `1xx`/`204`/`206`/`304`,
+  `Content-Range`, existing `Content-Encoding` and `Cache-Control:
+  no-transform`; adds `Vary: Accept-Encoding` and weakens a strong `ETag`.
+  New dependency: `flate2` (pure-Rust `miniz_oxide` backend).
+
 ## [0.0.2] - 2026-12-08
 
 ### Added

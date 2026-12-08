@@ -2,12 +2,18 @@
 //! or `Route::wrap`; the same instance protects every protocol the app
 //! serves.
 
+mod compress;
 mod cors;
 mod jwt;
 mod logger;
+mod ratelimit;
 mod request_id;
+mod timeout;
 
+pub use compress::Compress;
 pub use cors::Cors;
 pub use jwt::{Algorithm, Claims, Jwt};
 pub use logger::Logger;
+pub use ratelimit::RateLimit;
 pub use request_id::{RequestId, RequestIdValue};
+pub use timeout::Timeout;
