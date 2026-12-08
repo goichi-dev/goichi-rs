@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-08
+
 ### Fixed
 
 - `App::serve` / `listen` (and the TLS variants) on a tokio runtime built
