@@ -8,6 +8,10 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.1] - 2026-12-08
+
+First release on crates.io.
+
 ### Changed
 
 - The minimum Rust version is now 1.89, which `async-graphql` 7.2 requires.
