@@ -33,7 +33,10 @@ already trusts. goichi-rs adds the layer on top.
   answers, and errors and panics are already responses when they reach it.
 - Built-in middleware: `Jwt` (HMAC only, `exp` required, `no_auth` routes
   exempt), `Cors` (no origin allowed until listed; preflight answered before
-  auth), `RequestId` and `Logger`.
+  auth), `RequestId`, `Logger`, `RateLimit` (per client address, spoofed
+  forwarding headers ignored, bounded memory), `Timeout` (streams keep
+  flowing past the deadline) and `Compress` (gzip/deflate, never on
+  streams).
 - Cookies with safe defaults, file serving and downloads that cannot leave
   their root, open-redirect-proof redirects, server-sent events, and
   `app.test` to run requests through the whole app without a port.
@@ -68,8 +71,7 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 ## Planned
 
-Following goichi: more built-in middleware (rate limiting, timeout,
-compression), ConnectRPC, GraphQL subscriptions, MQTT 5 and MQTT over
+Following goichi: ConnectRPC, GraphQL subscriptions, MQTT 5 and MQTT over
 WebSocket/TLS, and HTTPS upstreams for the HTTP proxy.
 
 ## Install
@@ -221,6 +223,48 @@ $ curl -H "Authorization: Bearer $TOKEN" localhost:3000/me
   plain; anything else is replaced, so it cannot inject text into logs.
 
 The full program is [`examples/auth.rs`](examples/auth.rs).
+
+### Rate limiting, timeouts and compression
+
+```rust
+use std::time::Duration;
+use goichi::middleware::{Compress, RateLimit, Timeout};
+
+app.wrap(RateLimit::new(100, Duration::from_secs(60)))  // 100 per minute per client
+    .wrap(Timeout::new(Duration::from_secs(10)))
+    .wrap(Compress::new());
+```
+
+```text
+$ curl -i localhost:3000/me      # the 101st request within a minute
+HTTP/1.1 429 Too Many Requests
+retry-after: 1
+{"error":"too many requests"}
+```
+
+- **`RateLimit`** gives each client `limit` requests per `window`, refilled
+  evenly, with bursts up to `burst` (default: `limit`). The client is the TCP
+  peer address: `X-Forwarded-For` and `X-Real-IP` are ignored unless the
+  connection comes from an address listed in `trusted_proxies`, and then the
+  rightmost address that is not a trusted proxy is used. IPv6 clients are
+  grouped by `/64`. Idle entries expire and at most `max_keys` (100 000)
+  clients are tracked; past that, new clients share one allowance instead of
+  growing memory. `.key(|c| ...)` limits by anything else, such as a user ID.
+  `RateLimit::default()` is 100 requests per minute; a zero limit or window
+  panics instead of meaning "unlimited".
+- **`Timeout`** answers `503 {"error":"request timeout"}` when the response
+  is not ready in time and cancels the handler, which can never send a late
+  second response. The deadline covers the response head only, so
+  server-sent events, WebSocket upgrades, gRPC streams and streamed files
+  keep going. `Timeout::default()` is 30 seconds.
+- **`Compress`** gzips (or deflates, if the client prefers it) complete
+  bodies of at least 1024 bytes with a text, JSON, JavaScript, XML or SVG
+  type, following `Accept-Encoding` q-values. It never touches streaming
+  bodies, `text/event-stream`, `HEAD`, `204`/`206`/`304` responses or
+  responses that already have a `Content-Encoding`, and adds
+  `Vary: Accept-Encoding`. Do not compress responses that mix a secret (CSRF
+  token, session data) with text an attacker controls: the compressed size
+  can leak the secret (BREACH).
 
 ## WebSocket
 

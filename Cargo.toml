@@ -15,6 +15,7 @@ exclude = [".github/", ".claude/"]
 async-graphql = { version = "7.2.1", default-features = false, optional = true, features = ["graphiql"] }
 base64 = "0.23.1"
 bytes = "1.12.2"
+flate2 = "1.1.11"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 getrandom = "0.4.3"
 hmac = "0.13.0"
