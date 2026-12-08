@@ -347,6 +347,28 @@ async fn idle_and_stalled_http2_connections_are_reaped() {
 }
 
 #[test]
+fn a_runtime_without_timers_is_refused_at_startup() {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_io()
+            .build()
+            .unwrap();
+        let served = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            plain_app(Config::default()).serve(listener).await
+        });
+        let _ = done.send(served);
+    });
+    let err = result
+        .recv_timeout(Duration::from_secs(5))
+        .expect("serve kept running without timers")
+        .expect_err("serve accepted a runtime without timers");
+    assert!(err.to_string().contains("no timers"), "{err}");
+}
+
+#[test]
 #[should_panic(expected = "max_connections must be greater than zero")]
 fn zero_limits_are_rejected() {
     App::with_config(config(1, 1, 1, 0));

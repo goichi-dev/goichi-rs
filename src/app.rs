@@ -475,6 +475,11 @@ impl App {
     }
 
     /// Serves on an already bound listener until Ctrl-C.
+    ///
+    /// The tokio runtime must have its timers enabled, as `#[tokio::main]`
+    /// does (`enable_all` or `enable_time` on a hand-built runtime): the
+    /// connection timeouts depend on them. Without timers this returns an
+    /// error before accepting anything.
     pub async fn serve(self, listener: TcpListener) -> io::Result<()> {
         self.run(listener, None).await
     }
@@ -533,6 +538,7 @@ impl App {
 
     #[cfg_attr(not(feature = "mqtt"), allow(unused_mut))]
     async fn run(mut self, listener: TcpListener, tls: Option<Acceptor>) -> io::Result<()> {
+        require_timers().await?;
         #[cfg(feature = "mqtt")]
         for broker in std::mem::take(&mut self.mqtt) {
             broker.start()?;
@@ -603,6 +609,15 @@ fn listen_addr(addr: &str) -> String {
     match addr.strip_prefix(':') {
         Some(port) => format!("0.0.0.0:{port}"),
         None => addr.to_owned(),
+    }
+}
+
+async fn require_timers() -> io::Result<()> {
+    match tokio::spawn(async { tokio::time::sleep(Duration::ZERO).await }).await {
+        Ok(()) => Ok(()),
+        Err(_) => Err(io::Error::other(
+            "goichi: the tokio runtime has no timers; build it with enable_all() or enable_time(), as #[tokio::main] does",
+        )),
     }
 }
 

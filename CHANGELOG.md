@@ -8,6 +8,14 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- `App::serve` / `listen` (and the TLS variants) on a tokio runtime built
+  without timers (`enable_io` only) panicked on every connection and never
+  answered. They now return an error at startup saying to enable timers
+  (`enable_all` / `enable_time`, as `#[tokio::main]` does), which the
+  connection timeouts from 0.0.4 need.
+
 ## [0.0.4] - 2026-12-08
 
 ### Added
