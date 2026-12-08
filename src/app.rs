@@ -11,6 +11,7 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, compose};
 use crate::context::with_body;
@@ -66,6 +67,7 @@ pub struct App {
     #[cfg(feature = "mqtt")]
     mqtt: Vec<crate::mqtt::Mqtt>,
     body_limit: usize,
+    pub(crate) tester: Option<Arc<Server>>,
 }
 
 /// Routes sharing a path prefix and middleware. Created by `App::group`.
@@ -340,6 +342,7 @@ impl App {
             #[cfg(feature = "mqtt")]
             mqtt: Vec::new(),
             body_limit: config.body_limit,
+            tester: None,
         }
     }
 
@@ -436,22 +439,29 @@ impl App {
                         continue;
                     }
                 },
-                _ = &mut shutdown => return Ok(()),
+                _ = &mut shutdown => {
+                    server.shutdown.send_replace(true);
+                    return Ok(());
+                }
             };
             let _ = stream.set_nodelay(true);
-            let server = server.clone();
-            tokio::spawn(async move {
-                let service = service_fn(move |mut req: Request<Incoming>| {
-                    req.extensions_mut().insert(RemoteAddr(peer));
-                    let server = server.clone();
-                    async move { Ok::<_, Infallible>(server.handle(req).await) }
-                });
-                let _ = auto::Builder::new(TokioExecutor::new())
-                    .serve_connection_with_upgrades(TokioIo::new(stream), service)
-                    .await;
-            });
+            tokio::spawn(serve_connection(server.clone(), stream, peer));
         }
     }
+}
+
+pub(crate) async fn serve_connection<I>(server: Arc<Server>, io: I, peer: std::net::SocketAddr)
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let service = service_fn(move |mut req: Request<Incoming>| {
+        req.extensions_mut().insert(RemoteAddr(peer));
+        let server = server.clone();
+        async move { Ok::<_, Infallible>(server.handle(req).await) }
+    });
+    let _ = auto::Builder::new(TokioExecutor::new())
+        .serve_connection_with_upgrades(TokioIo::new(io), service)
+        .await;
 }
 
 impl Group<'_> {
@@ -499,15 +509,17 @@ struct CompiledRoute {
     handler: BoxHandler,
 }
 
-struct Server {
+pub(crate) struct Server {
     router: Router,
     routes: Vec<CompiledRoute>,
     middleware: Arc<[BoxMiddleware]>,
     body_limit: usize,
+    shutdown: watch::Sender<bool>,
+    shutdown_rx: watch::Receiver<bool>,
 }
 
 impl Server {
-    fn build(mut app: App) -> Self {
+    pub(crate) fn build(mut app: App) -> Self {
         for docs in std::mem::take(&mut app.docs) {
             let spec = Bytes::from(
                 serde_json::to_vec(&docs.spec(&app.routes)).expect("OpenAPI document serializes"),
@@ -551,11 +563,14 @@ impl Server {
                 }
             })
             .collect();
+        let (shutdown, shutdown_rx) = watch::channel(false);
         Self {
             router: app.router,
             routes,
             middleware: app.middleware.into(),
             body_limit: app.body_limit,
+            shutdown,
+            shutdown_rx,
         }
     }
 
@@ -565,7 +580,13 @@ impl Server {
             .get(CONTENT_TYPE)
             .is_some_and(|v| v.as_bytes().starts_with(b"application/grpc"));
         let (endpoint, params, route) = self.resolve(&req);
-        let ctx = Context::new(req, params, route, self.body_limit);
+        let ctx = Context::new(
+            req,
+            params,
+            route,
+            self.body_limit,
+            self.shutdown_rx.clone(),
+        );
         let mut res = Next::new(self.middleware.clone(), endpoint).run(ctx).await;
         if grpc {
             res = grpc_status(res);

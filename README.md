@@ -34,6 +34,9 @@ already trusts. goichi-rs adds the layer on top.
 - Built-in middleware: `Jwt` (HMAC only, `exp` required, `no_auth` routes
   exempt), `Cors` (no origin allowed until listed; preflight answered before
   auth), `RequestId` and `Logger`.
+- Cookies with safe defaults, file serving and downloads that cannot leave
+  their root, open-redirect-proof redirects, server-sent events, and
+  `app.test` to run requests through the whole app without a port.
 - Streaming response bodies, and `app.mount(prefix, service)` for any `tower`
   service behind the same middleware.
 - Reverse proxy (feature `proxy`): `app.proxy("/api", proxy)` with round
@@ -243,6 +246,139 @@ The upgrade request runs through the app's middleware like any other route:
 without a valid token the client gets `401` and no socket. A plain `GET` gets
 `426 Upgrade Required`. Messages are capped at 16 MiB. The full program is
 [`examples/ws.rs`](examples/ws.rs).
+
+## Cookies
+
+```rust
+use goichi::{Cookie, SameSite};
+
+app.post("/login", |c: Context| async move {
+    let mut res = c.text("welcome")?;
+    c.set_cookie(&mut res, &Cookie::new("sid", "opaque-session-id"))?;
+    Ok(res)
+});
+app.get("/me", |c: Context| async move {
+    let sid = c.cookie("sid").unwrap_or_default().to_owned();
+    c.text(sid)
+});
+app.post("/logout", |c: Context| async move {
+    let mut res = c.no_content()?;
+    c.clear_cookie(&mut res, &["sid"]);
+    Ok(res)
+});
+```
+
+Every default is the safe choice: `HttpOnly` unless `script_readable` is set,
+`SameSite=Lax`, `Path=/`, and `Secure` whenever the request arrived over HTTPS.
+`__Host-` and `__Secure-` names, `SameSite::None` and `partitioned` always add
+`Secure`, and a `__Host-` cookie must keep `Path=/` and no domain. A negative
+`max_age` deletes the cookie. `set_cookie` returns an error and sets nothing
+for a name that is not a token, a value with characters a cookie cannot carry
+(encode such values first), name and value over 4096 bytes, or a path or domain
+with a control character or `;`. A response carries one cookie per name.
+
+HTTPS is detected from the request URI's scheme or the first
+`X-Forwarded-Proto` value (`c.is_https()`). Clients can send that header, so it
+is only used to add protection and never to allow anything.
+
+## Files
+
+```rust
+app.get("/static/*path", |c: Context| async move {
+    let path = c.param("path").unwrap_or_default();
+    c.send_file("./public", &path).await
+});
+app.get("/reports/:id", |c: Context| async move {
+    let id = c.param("id").unwrap_or_default();
+    c.download("./reports", &format!("{id}.pdf"), "รายงาน.pdf").await
+});
+
+const ASSETS: &[(&str, &[u8])] = &[("index.html", include_bytes!("../web/index.html"))];
+app.get("/app/*path", |c: Context| async move {
+    let path = c.param("path").unwrap_or_default();
+    c.send_embedded(ASSETS, &path).await
+});
+```
+
+The name can never leave the root: `..`, absolute paths, backslashes, colons,
+NUL and other control characters, Windows device names (`CON`, `nul.txt`) and
+symbolic links or junctions that lead outside the root are refused. A refused,
+missing, directory or non-regular name gets the same `404 {"error":"not found"}`.
+Files are streamed, with a `Content-Type` from the extension (falling back to
+`application/octet-stream`), `Last-Modified` and `304` for `If-Modified-Since`,
+and single `bytes=` ranges (`206`, or `416`; several ranges get the whole
+file; `If-Range` is compared by date). `download` adds a `Content-Disposition`
+with the last path element of the filename in an ASCII form and an RFC 5987
+UTF-8 form. Serve user uploads with `download`: inline, an uploaded HTML or
+SVG file would run as a page of your site.
+
+## Redirects
+
+```rust
+app.get("/continue", |c: Context| async move {
+    let next = c.query("next").unwrap_or_default();
+    c.redirect(&next, StatusCode::SEE_OTHER)    // "/orders/7" only
+});
+app.get("/pay", |c: Context| async move {
+    c.redirect_external("https://pay.example.com/checkout", &["pay.example.com"], StatusCode::FOUND)
+});
+```
+
+`redirect` accepts only a local path, so a `?next=` parameter cannot send a user
+to another site: `//evil.com`, `/\evil.com`, any scheme, control characters,
+and the same forms hidden under up to four rounds of percent-encoding are
+refused with `400`. `redirect_external` needs an `http` or `https` URL whose
+host (and port, when the entry gives one) is on the allow list, and refuses
+user information, `\`, `@`, `%` and non-ASCII characters in the authority. Only
+`301`, `302`, `303`, `307` and `308` are accepted.
+
+## Server-sent events
+
+```rust
+use goichi::sse::SseEvent;
+
+app.get("/events", |c: Context| async move {
+    c.sse(|stream| async move {
+        let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                _ = ticks.tick() => stream.send(&SseEvent::data("tick")).await?,
+                _ = stream.closed() => return Ok(()),
+            }
+        }
+    })
+});
+```
+
+The response is `text/event-stream; charset=utf-8` with `Cache-Control:
+no-cache` and `X-Accel-Buffering: no`. Each line of `data` becomes its own
+`data:` field, so data cannot forge fields or events; an `id` or `event` with
+CR, LF or NUL is refused with `SseError::InvalidField`. A `: ping` comment goes
+out every 15 seconds. Once the client has gone, `send` fails with
+`SseError::Closed` and `closed()` resolves; `closed()` also resolves when the
+server shuts down. A panic in the stream task is logged and never stops the
+server.
+
+## Testing
+
+`app.test(request)` sends a request through the whole app (HTTP parsing,
+middleware, router, error handling, security headers) in memory, without
+binding a port, and returns the response with its body read:
+
+```rust
+#[tokio::test]
+async fn hello() {
+    let mut app = App::new();
+    app.get("/hello/:name", hello);
+    let req = hyper::Request::get("/hello/ichi").body(String::new()).unwrap();
+    let res = app.test(req).await.unwrap();
+    assert_eq!(res.status(), 200);
+}
+```
+
+It gives up after 5 seconds (`test_timeout` takes another limit). A request
+without `Host` is sent with `Host: example.com`, and the first call finalises
+the routes.
 
 ## GraphQL
 

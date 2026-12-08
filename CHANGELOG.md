@@ -24,6 +24,25 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- Cookies: `Context::cookie`, `Context::set_cookie` with a `Cookie` whose
+  defaults are `HttpOnly`, `SameSite=Lax`, `Path=/` and `Secure` over HTTPS
+  (always for `__Host-`/`__Secure-` names, `SameSite::None` and partitioned
+  cookies), `Context::clear_cookie` and `Context::is_https`. Invalid names,
+  values, oversized cookies and injectable paths or domains are refused.
+- Files: `Context::send_file`, `Context::download` and their in-memory
+  counterparts `send_embedded` / `download_embedded`, streamed, with
+  `Last-Modified` / `304`, single byte ranges and a safe
+  `Content-Disposition`. Names cannot leave the root (`..`, absolute paths,
+  backslashes, NUL, Windows device names, symlinks and junctions), and every
+  refusal is the same `404`.
+- Redirects: `Context::redirect` for local paths only (encoded and
+  double-encoded `//` and `/\` refused) and `Context::redirect_external` for
+  allow-listed hosts.
+- Server-sent events: `Context::sse` with `sse::SseStream`, `sse::SseEvent`
+  and `sse::SseError`; line-split data, refused CR/LF/NUL in `id` and `event`,
+  a 15-second `: ping`, client-gone and shutdown signals, and caught panics.
+- `App::test` and `App::test_timeout` run a request through the whole app in
+  memory, without a port.
 - Reverse proxy (feature `proxy`): `App::proxy(prefix, Proxy)` forwards a
   path prefix to upstream HTTP services behind the middleware chain, with
   `Balance::{RoundRobin, Random, LeastConn, IpHash}`, weighted `Target`s,
