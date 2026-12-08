@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Limited};
@@ -23,6 +24,7 @@ pub struct Context {
     params: Params,
     route: Option<Arc<RouteInfo>>,
     body_limit: usize,
+    read_timeout: Duration,
     shutdown: watch::Receiver<bool>,
 }
 
@@ -32,6 +34,7 @@ impl Context {
         params: Params,
         route: Option<Arc<RouteInfo>>,
         body_limit: usize,
+        read_timeout: Duration,
         shutdown: watch::Receiver<bool>,
     ) -> Self {
         let (parts, body) = req.into_parts();
@@ -41,6 +44,7 @@ impl Context {
             params,
             route,
             body_limit,
+            read_timeout,
             shutdown,
         }
     }
@@ -150,13 +154,21 @@ impl Context {
     }
 
     /// Reads the whole request body. The body can be read only once; it is
-    /// capped at the configured body limit.
+    /// capped at the configured body limit and must arrive within the
+    /// configured read timeout, or the request fails with `408`.
     pub async fn body(&mut self) -> Result<Bytes> {
         let body = self
             .body
             .take()
             .ok_or_else(|| Error::internal("request body already read"))?;
-        match Limited::new(body, self.body_limit).collect().await {
+        let read = tokio::time::timeout(
+            self.read_timeout,
+            Limited::new(body, self.body_limit).collect(),
+        );
+        let Ok(result) = read.await else {
+            return Err(Error::new(StatusCode::REQUEST_TIMEOUT, "request timeout"));
+        };
+        match result {
             Ok(collected) => Ok(collected.to_bytes()),
             Err(err) if err.is::<http_body_util::LengthLimitError>() => Err(Error::new(
                 StatusCode::PAYLOAD_TOO_LARGE,

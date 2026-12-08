@@ -59,6 +59,9 @@ already trusts. goichi-rs adds the layer on top.
   with rustls, HTTP/2 and HTTP/1.1 through ALPN, TLS 1.2+ only, a handshake
   timeout, optional client certificates, HSTS on TLS responses, and
   `App::https_redirect` for the plain port.
+- Connection limits on by default: read, write and idle timeouts (goichi's
+  60 s / 60 s / 120 s) against slowloris and stalled clients, and at most
+  10 000 connections at once.
 - WebSocket routes (`app.ws`) that go through the same middleware as REST, so
   one `Jwt` protects both; browsers can pass the token as a query parameter.
 - API reference generated from the routes: an OpenAPI 3 document at
@@ -655,6 +658,33 @@ let app = App::with_config(Config {
     ..Config::default()
 });
 ```
+
+## Connection limits
+
+```rust
+use std::time::Duration;
+use goichi::{App, Config};
+
+let app = App::with_config(Config {
+    read_timeout: Duration::from_secs(30),
+    write_timeout: Duration::from_secs(30),
+    idle_timeout: Duration::from_secs(60),
+    max_connections: 5_000,
+    ..Config::default()
+});
+```
+
+- `read_timeout` (default 60 s) bounds how long a client may take to send its
+  request headers, and separately its body when `c.body()` / `c.bind_json()`
+  reads it (`408` when it runs out), so slowloris clients cannot hold sockets.
+- `write_timeout` (default 60 s) applies to each write the client leaves
+  blocked by not reading; long downloads and quiet SSE streams keep going.
+- `idle_timeout` (default 120 s) closes keep-alive connections (HTTP/1.1 and
+  HTTP/2) that sit idle between requests. Timers stop while a handler runs,
+  and WebSocket connections are not subject to the read or idle deadline.
+- `max_connections` (default 10 000, TLS handshakes included) makes the
+  server stop accepting until a connection closes.
+- None of them can be switched off: a zero value panics in `App::with_config`.
 
 ## Errors
 
