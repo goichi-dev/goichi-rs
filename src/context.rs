@@ -110,6 +110,15 @@ impl Context {
             .map(|a| a.0)
     }
 
+    /// The TLS connection the request arrived on, or `None` on a plain
+    /// connection. Unlike `is_https`, it cannot be claimed by the client.
+    pub fn tls(&self) -> Option<&crate::tls::TlsInfo> {
+        self.parts
+            .extensions
+            .get::<Arc<crate::tls::TlsInfo>>()
+            .map(|tls| &**tls)
+    }
+
     /// The request URI, path and query included.
     pub fn uri(&self) -> &hyper::Uri {
         &self.parts.uri

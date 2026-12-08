@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use hyper::body::Incoming;
-use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue, STRICT_TRANSPORT_SECURITY};
 use hyper::service::service_fn;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -18,6 +18,7 @@ use crate::context::with_body;
 use crate::docs::Docs;
 use crate::route::{GroupEntry, Route, RouteEntry, RouteInfo};
 use crate::router::{Params, Router};
+use crate::tls::TlsInfo;
 use crate::{BoxFuture, Context, Middleware, Response, Result};
 
 const SECURITY_HEADERS: [(&str, &str); 4] = [
@@ -413,16 +414,69 @@ impl App {
     /// Binds `addr` and serves until Ctrl-C. A Go-style `":3000"` listens on
     /// every interface.
     pub async fn listen(self, addr: &str) -> io::Result<()> {
-        let addr = match addr.strip_prefix(':') {
-            Some(port) => format!("0.0.0.0:{port}"),
-            None => addr.to_owned(),
-        };
-        self.serve(TcpListener::bind(addr).await?).await
+        self.serve(TcpListener::bind(listen_addr(addr)).await?)
+            .await
     }
 
     /// Serves on an already bound listener until Ctrl-C.
+    pub async fn serve(self, listener: TcpListener) -> io::Result<()> {
+        self.run(listener, None).await
+    }
+
+    /// Binds `addr` and serves HTTPS until Ctrl-C, with HTTP/2 and
+    /// HTTP/1.1 chosen through ALPN. A Go-style `":443"` listens on every
+    /// interface. Requests see `Context::is_https` as `true` and
+    /// `Context::tls` as `Some`, and cookies get `Secure`.
+    ///
+    /// Each connection must finish its handshake within the config's
+    /// handshake timeout; a failed or stalled handshake only drops that
+    /// connection. Failures are reported on stderr at most once a minute,
+    /// with a count, so a scanner cannot flood the log.
+    #[cfg(feature = "tls")]
+    pub async fn listen_tls(self, addr: &str, tls: crate::tls::TlsConfig) -> io::Result<()> {
+        self.serve_tls(TcpListener::bind(listen_addr(addr)).await?, tls)
+            .await
+    }
+
+    /// Serves HTTPS on an already bound listener until Ctrl-C; see
+    /// `listen_tls`.
+    #[cfg(feature = "tls")]
+    pub async fn serve_tls(
+        self,
+        listener: TcpListener,
+        tls: crate::tls::TlsConfig,
+    ) -> io::Result<()> {
+        self.run(listener, Some(tls.acceptor())).await
+    }
+
+    /// An app that answers every request with `308 Permanent Redirect` to
+    /// the same path and query over HTTPS, for the plain-HTTP port next to
+    /// `listen_tls`. The target host is the request's own host with its
+    /// port replaced by `https_port` (left out when it is 443).
+    ///
+    /// The host is checked strictly (letters, digits, `-` and `.`, or a
+    /// bracketed IPv6 address, at most 253 characters); a missing or
+    /// malformed host gets `400`, so the redirect cannot be bent into a
+    /// `Location` of the client's choosing beyond the host it asked for.
+    ///
+    /// ```no_run
+    /// # async fn run(app: goichi::App, tls: goichi::tls::TlsConfig) -> std::io::Result<()> {
+    /// tokio::try_join!(
+    ///     goichi::App::https_redirect(443).listen(":80"),
+    ///     app.listen_tls(":443", tls),
+    /// )?;
+    /// # Ok(()) }
+    /// ```
+    pub fn https_redirect(https_port: u16) -> App {
+        let mut app = App::new();
+        app.wrap(move |c: Context, _next: crate::Next| async move {
+            Ok(crate::redirect::to_https(&c, https_port))
+        });
+        app
+    }
+
     #[cfg_attr(not(feature = "mqtt"), allow(unused_mut))]
-    pub async fn serve(mut self, listener: TcpListener) -> io::Result<()> {
+    async fn run(mut self, listener: TcpListener, tls: Option<Acceptor>) -> io::Result<()> {
         #[cfg(feature = "mqtt")]
         for broker in std::mem::take(&mut self.mqtt) {
             broker.start()?;
@@ -445,17 +499,53 @@ impl App {
                 }
             };
             let _ = stream.set_nodelay(true);
-            tokio::spawn(serve_connection(server.clone(), stream, peer));
+            match &tls {
+                None => {
+                    tokio::spawn(serve_connection(server.clone(), stream, peer, None));
+                }
+                #[cfg(feature = "tls")]
+                Some(acceptor) => {
+                    let acceptor = acceptor.clone();
+                    let server = server.clone();
+                    tokio::spawn(async move {
+                        if let Some((stream, info)) = acceptor.accept(stream, peer).await {
+                            serve_connection(server, stream, peer, Some(Arc::new(info))).await;
+                        }
+                    });
+                }
+                #[cfg(not(feature = "tls"))]
+                Some(never) => match *never {},
+            }
         }
     }
 }
 
-pub(crate) async fn serve_connection<I>(server: Arc<Server>, io: I, peer: std::net::SocketAddr)
-where
+#[cfg(feature = "tls")]
+type Acceptor = crate::tls::config::Acceptor;
+
+#[cfg(not(feature = "tls"))]
+enum Acceptor {}
+
+fn listen_addr(addr: &str) -> String {
+    match addr.strip_prefix(':') {
+        Some(port) => format!("0.0.0.0:{port}"),
+        None => addr.to_owned(),
+    }
+}
+
+pub(crate) async fn serve_connection<I>(
+    server: Arc<Server>,
+    io: I,
+    peer: std::net::SocketAddr,
+    tls: Option<Arc<TlsInfo>>,
+) where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let service = service_fn(move |mut req: Request<Incoming>| {
         req.extensions_mut().insert(RemoteAddr(peer));
+        if let Some(tls) = &tls {
+            req.extensions_mut().insert(tls.clone());
+        }
         let server = server.clone();
         async move { Ok::<_, Infallible>(server.handle(req).await) }
     });
@@ -579,6 +669,10 @@ impl Server {
             .headers()
             .get(CONTENT_TYPE)
             .is_some_and(|v| v.as_bytes().starts_with(b"application/grpc"));
+        let hsts = req
+            .extensions()
+            .get::<Arc<TlsInfo>>()
+            .and_then(|tls| tls.hsts.clone());
         let (endpoint, params, route) = self.resolve(&req);
         let ctx = Context::new(
             req,
@@ -596,6 +690,9 @@ impl Server {
             headers
                 .entry(HeaderName::from_static(name))
                 .or_insert(HeaderValue::from_static(value));
+        }
+        if let Some(hsts) = hsts {
+            headers.entry(STRICT_TRANSPORT_SECURITY).or_insert(hsts);
         }
         res
     }
