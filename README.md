@@ -35,8 +35,8 @@ already trusts. goichi-rs adds the layer on top.
   exempt), `Cors` (no origin allowed until listed; preflight answered before
   auth), `RequestId`, `Logger`, `RateLimit` (per client address, spoofed
   forwarding headers ignored, bounded memory), `Timeout` (streams keep
-  flowing past the deadline) and `Compress` (gzip/deflate, never on
-  streams).
+  flowing past the deadline) and `Compress` (gzip/deflate, files streamed
+  through the encoder, never SSE or other streams).
 - Cookies with safe defaults, file serving and downloads that cannot leave
   their root, open-redirect-proof redirects, server-sent events, and
   `app.test` to run requests through the whole app without a port.
@@ -239,7 +239,7 @@ app.wrap(RateLimit::new(100, Duration::from_secs(60)))  // 100 per minute per cl
 $ curl -i localhost:3000/me      # the 101st request within a minute
 HTTP/1.1 429 Too Many Requests
 retry-after: 1
-{"error":"too many requests"}
+{"error":"too many requests, slow down"}
 ```
 
 - **`RateLimit`** gives each client `limit` requests per `window`, refilled
@@ -258,10 +258,13 @@ retry-after: 1
   server-sent events, WebSocket upgrades, gRPC streams and streamed files
   keep going. `Timeout::default()` is 30 seconds.
 - **`Compress`** gzips (or deflates, if the client prefers it) complete
-  bodies of at least 1024 bytes with a text, JSON, JavaScript, XML or SVG
-  type, following `Accept-Encoding` q-values. It never touches streaming
-  bodies, `text/event-stream`, `HEAD`, `204`/`206`/`304` responses or
-  responses that already have a `Content-Encoding`, and adds
+  bodies and files from `send_file` / `download` of at least 1024 bytes with
+  a text, JSON, JavaScript, XML or SVG type, following `Accept-Encoding`
+  q-values. Files are compressed as they stream, never read whole. It never
+  touches other streaming bodies, `text/event-stream`, `HEAD`, `Range`
+  requests (they get the identity bytes), `204`/`206`/`304` responses or
+  responses that already have a `Content-Encoding`. Compressed responses
+  drop `Accept-Ranges`, and everything compressible gets
   `Vary: Accept-Encoding`. Do not compress responses that mix a secret (CSRF
   token, session data) with text an attacker controls: the compressed size
   can leak the secret (BREACH).
@@ -563,7 +566,9 @@ app.get("/health", health).no_auth();       // REST on the same port
 The call passes through the same middleware as REST. `Jwt` reads the
 `authorization` metadata, and the service finds the verified `Claims` in
 `request.extensions()`. Anything the middleware rejects (`401`, `404`, ...)
-reaches gRPC clients as a gRPC status, not an HTTP error. gRPC needs HTTP/2,
+reaches gRPC clients as a gRPC status, not an HTTP error; a `RateLimit`
+rejection arrives as `UNAVAILABLE` with `retry-after` and
+`grpc-retry-pushback-ms` metadata. gRPC needs HTTP/2,
 which every goichi server speaks on its one port. See
 [`examples/grpc.rs`](examples/grpc.rs).
 

@@ -1,15 +1,18 @@
 use std::io::Write;
+use std::pin::Pin;
+use std::task::{Context as TaskContext, Poll};
 
 use bytes::Bytes;
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
+use http_body::Frame;
 use hyper::header::{
-    ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
-    ETAG, HeaderMap, HeaderValue, VARY,
+    ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE,
+    CONTENT_TYPE, ETAG, HeaderMap, HeaderValue, IF_RANGE, RANGE, VARY,
 };
 use hyper::{Method, StatusCode};
 
-use crate::{Body, BoxFuture, Context, Middleware, Next, Response, Result};
+use crate::{Body, BoxError, BoxFuture, Context, Middleware, Next, Response, Result};
 
 const DEFAULT_MIN_SIZE: usize = 1024;
 const DEFAULT_LEVEL: u32 = 6;
@@ -19,22 +22,33 @@ const BLOCKING_SIZE: usize = 256 * 1024;
 /// client's `Accept-Encoding` prefers (`gzip` on a tie); a coding with
 /// `q=0` is never used.
 ///
-/// Only complete, in-memory bodies (from `Context::json`, `Context::text`,
-/// `Reply::body` with bytes or a string, or `Body::from`) of at least the
-/// minimum size (1024 bytes by default) with a compressible type are
-/// compressed: `text/*`, JSON, JavaScript, XML, `+json` / `+xml` types (SVG
-/// included) and WebAssembly. Left alone: streaming bodies built with
-/// `Body::new` (server-sent events, WebSocket upgrades, gRPC, proxied
-/// responses, files from disk), `text/event-stream`, `HEAD` requests,
-/// `1xx`, `204`, `206` and `304` responses, responses with a
-/// `Content-Range` or `Content-Encoding` already, and responses marked
-/// `Cache-Control: no-transform`. A body that would not get smaller is sent
-/// as it is.
+/// Two kinds of body are compressed, when they are at least the minimum
+/// size (1024 bytes by default) and have a compressible type (`text/*`,
+/// JSON, JavaScript, XML, `+json` / `+xml` types, SVG included, and
+/// WebAssembly):
 ///
-/// A compressed response loses its `Content-Length` (it is recomputed for
-/// the new body) and a strong `ETag` becomes weak. Every response that could
-/// have been compressed gets `Vary: Accept-Encoding`, so caches keep the
-/// two versions apart.
+/// - complete, in-memory bodies (from `Context::json`, `Context::text`,
+///   `Reply::body` with bytes or a string, `Body::from`, `send_embedded`);
+///   a body that would not get smaller is sent as it is;
+/// - files streamed from disk by `send_file` and `download`, which are
+///   compressed chunk by chunk as they are sent, never read into memory
+///   whole. Downloads are compressed too: browsers and HTTP clients undo a
+///   `Content-Encoding` before saving, so the saved file is unchanged.
+///
+/// Left alone: every other streaming body built with `Body::new`
+/// (server-sent events, WebSocket upgrades, gRPC, proxied responses),
+/// `text/event-stream`, `HEAD` requests, requests with `Range` or
+/// `If-Range` (they get the identity bytes the ranges refer to), `1xx`,
+/// `204`, `206` and `304` responses, responses with a `Content-Range` or
+/// `Content-Encoding` already, and responses marked
+/// `Cache-Control: no-transform`.
+///
+/// A compressed response loses its `Content-Length` (recomputed for an
+/// in-memory body, chunked for a file) and its `Accept-Ranges`, since byte
+/// ranges are only served on the uncompressed file, and a strong `ETag`
+/// becomes weak; `Last-Modified` is kept. Every response that could have
+/// been compressed gets `Vary: Accept-Encoding`, so caches keep the two
+/// versions apart.
 ///
 /// Compression and secrets: when one response holds both a secret (a CSRF
 /// token, a session value) and text an attacker can influence (a reflected
@@ -95,10 +109,33 @@ impl Middleware for Compress {
     fn call(&self, c: Context, next: Next) -> BoxFuture<Result<Response>> {
         let this = *self;
         Box::pin(async move {
-            let head = c.method() == Method::HEAD;
+            let skip = c.method() == Method::HEAD
+                || c.headers().contains_key(RANGE)
+                || c.headers().contains_key(IF_RANGE);
             let coding = negotiate(c.headers());
             let mut res = next.run(c).await;
-            if head || !eligible(&res) {
+            if skip || !eligible(&res) {
+                return Ok(res);
+            }
+            if res.body().is_file() {
+                let size = res
+                    .headers()
+                    .get(CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok());
+                if size.is_none_or(|n| n < this.min_size.max(1) as u64) {
+                    return Ok(res);
+                }
+                add_vary(res.headers_mut());
+                let Some(coding) = coding else {
+                    return Ok(res);
+                };
+                let body = std::mem::take(res.body_mut());
+                *res.body_mut() = Body::new(EncodeBody {
+                    inner: body,
+                    encoder: Some(Encoder::new(coding, this.level)),
+                });
+                mark_encoded(res.headers_mut(), coding);
                 return Ok(res);
             }
             let Some(data) = res.body().buffered() else {
@@ -124,19 +161,112 @@ impl Middleware for Compress {
             let Some(compressed) = compressed.filter(|out| out.len() < data.len()) else {
                 return Ok(res);
             };
-            let headers = res.headers_mut();
-            headers.remove(CONTENT_LENGTH);
-            headers.insert(
-                CONTENT_ENCODING,
-                HeaderValue::from_static(match coding {
-                    Coding::Gzip => "gzip",
-                    Coding::Deflate => "deflate",
-                }),
-            );
-            weaken_etag(headers);
+            mark_encoded(res.headers_mut(), coding);
             *res.body_mut() = Body::from(compressed);
             Ok(res)
         })
+    }
+}
+
+fn mark_encoded(headers: &mut HeaderMap, coding: Coding) {
+    headers.remove(CONTENT_LENGTH);
+    headers.remove(ACCEPT_RANGES);
+    headers.insert(
+        CONTENT_ENCODING,
+        HeaderValue::from_static(match coding {
+            Coding::Gzip => "gzip",
+            Coding::Deflate => "deflate",
+        }),
+    );
+    weaken_etag(headers);
+}
+
+enum Encoder {
+    Gzip(GzEncoder<Vec<u8>>),
+    Deflate(ZlibEncoder<Vec<u8>>),
+}
+
+impl Encoder {
+    fn new(coding: Coding, level: u32) -> Self {
+        let level = Compression::new(level);
+        match coding {
+            Coding::Gzip => Self::Gzip(GzEncoder::new(Vec::new(), level)),
+            Coding::Deflate => Self::Deflate(ZlibEncoder::new(Vec::new(), level)),
+        }
+    }
+
+    fn write(&mut self, data: &[u8]) -> std::io::Result<Bytes> {
+        match self {
+            Self::Gzip(enc) => {
+                enc.write_all(data)?;
+                Ok(Bytes::from(std::mem::take(enc.get_mut())))
+            }
+            Self::Deflate(enc) => {
+                enc.write_all(data)?;
+                Ok(Bytes::from(std::mem::take(enc.get_mut())))
+            }
+        }
+    }
+
+    fn finish(self) -> std::io::Result<Bytes> {
+        Ok(Bytes::from(match self {
+            Self::Gzip(enc) => enc.finish()?,
+            Self::Deflate(enc) => enc.finish()?,
+        }))
+    }
+}
+
+struct EncodeBody {
+    inner: Body,
+    encoder: Option<Encoder>,
+}
+
+impl http_body::Body for EncodeBody {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<std::result::Result<Frame<Bytes>, BoxError>>> {
+        let this = &mut *self;
+        loop {
+            let Some(encoder) = this.encoder.as_mut() else {
+                return Poll::Ready(None);
+            };
+            match Pin::new(&mut this.inner).poll_frame(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Err(err))) => {
+                    this.encoder = None;
+                    return Poll::Ready(Some(Err(err)));
+                }
+                Poll::Ready(Some(Ok(frame))) => {
+                    let Ok(data) = frame.into_data() else {
+                        continue;
+                    };
+                    match encoder.write(&data) {
+                        Ok(out) if out.is_empty() => continue,
+                        Ok(out) => return Poll::Ready(Some(Ok(Frame::data(out)))),
+                        Err(err) => {
+                            this.encoder = None;
+                            return Poll::Ready(Some(Err(err.into())));
+                        }
+                    }
+                }
+                Poll::Ready(None) => {
+                    let encoder = this.encoder.take().expect("encoder present");
+                    return Poll::Ready(match encoder.finish() {
+                        Ok(out) if out.is_empty() => None,
+                        Ok(out) => Some(Ok(Frame::data(out))),
+                        Err(err) => Some(Err(err.into())),
+                    });
+                }
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.encoder.is_none()
     }
 }
 
@@ -426,6 +556,53 @@ mod tests {
         weaken_etag(&mut h);
         weaken_etag(&mut h);
         assert_eq!(h.get(ETAG).unwrap(), "W/\"abc\"");
+    }
+
+    #[tokio::test]
+    async fn file_stream_is_encoded_chunk_by_chunk() {
+        use std::io::Read;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use futures_util::StreamExt;
+        use http_body_util::{BodyExt, StreamBody};
+
+        let pulled = Arc::new(AtomicUsize::new(0));
+        let counter = pulled.clone();
+        let source = futures_util::stream::iter(0..1_000_000u64).map(move |i| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let line: String = (0..2000).map(|j| format!("{} ", i * 7919 + j)).collect();
+            Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(line)))
+        });
+        let mut body = EncodeBody {
+            inner: Body::file(StreamBody::new(source)),
+            encoder: Some(Encoder::new(Coding::Gzip, 6)),
+        };
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            let frame = body.frame().await.unwrap().unwrap();
+            out.extend_from_slice(&frame.into_data().unwrap());
+        }
+        assert!(
+            pulled.load(Ordering::SeqCst) < 200,
+            "pulled {} input chunks for 3 output chunks",
+            pulled.load(Ordering::SeqCst)
+        );
+
+        let source = futures_util::stream::iter((0..50u64).map(|i| {
+            Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(format!("chunk {i};"))))
+        }));
+        let body = EncodeBody {
+            inner: Body::file(StreamBody::new(source)),
+            encoder: Some(Encoder::new(Coding::Deflate, 6)),
+        };
+        let encoded = body.collect().await.unwrap().to_bytes();
+        let mut decoded = String::new();
+        flate2::read::ZlibDecoder::new(&encoded[..])
+            .read_to_string(&mut decoded)
+            .unwrap();
+        let expected: String = (0..50).map(|i| format!("chunk {i};")).collect();
+        assert_eq!(decoded, expected);
     }
 
     #[test]

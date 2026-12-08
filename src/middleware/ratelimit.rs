@@ -20,7 +20,7 @@ const FULL_PURGE_INTERVAL: u64 = 1_000_000_000;
 type KeyFn = Arc<dyn Fn(&Context) -> String + Send + Sync>;
 
 /// Limits how many requests each client may make, answering the rest with
-/// `429 Too Many Requests`, `{"error":"too many requests"}` and a
+/// `429 Too Many Requests`, `{"error":"too many requests, slow down"}` and a
 /// `Retry-After` header giving the seconds until the next request will be
 /// accepted.
 ///
@@ -423,7 +423,10 @@ impl Middleware for RateLimit {
             match inner.check(key, inner.now()) {
                 Decision::Allow => Ok(next.run(c).await),
                 Decision::Deny(wait) => {
-                    let mut res = json_error(StatusCode::TOO_MANY_REQUESTS, "too many requests");
+                    let mut res = json_error(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "too many requests, slow down",
+                    );
                     res.headers_mut()
                         .insert(RETRY_AFTER, HeaderValue::from(retry_after_secs(wait)));
                     Ok(res)
