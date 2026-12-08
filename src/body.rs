@@ -16,6 +16,7 @@ pub struct Body(Kind);
 enum Kind {
     Full(Option<Bytes>),
     Stream(UnsyncBoxBody<Bytes, BoxError>),
+    File(UnsyncBoxBody<Bytes, BoxError>),
 }
 
 impl Body {
@@ -34,11 +35,23 @@ impl Body {
         Self(Kind::Full(None))
     }
 
+    pub(crate) fn file<B>(body: B) -> Self
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        Self(Kind::File(body.map_err(Into::into).boxed_unsync()))
+    }
+
     pub(crate) fn buffered(&self) -> Option<Bytes> {
         match &self.0 {
             Kind::Full(bytes) => Some(bytes.clone().unwrap_or_default()),
-            Kind::Stream(_) => None,
+            Kind::Stream(_) | Kind::File(_) => None,
         }
+    }
+
+    pub(crate) fn is_file(&self) -> bool {
+        matches!(self.0, Kind::File(_))
     }
 }
 
@@ -88,21 +101,21 @@ impl http_body::Body for Body {
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         match &mut self.0 {
             Kind::Full(bytes) => Poll::Ready(bytes.take().map(|b| Ok(Frame::data(b)))),
-            Kind::Stream(body) => Pin::new(body).poll_frame(cx),
+            Kind::Stream(body) | Kind::File(body) => Pin::new(body).poll_frame(cx),
         }
     }
 
     fn is_end_stream(&self) -> bool {
         match &self.0 {
             Kind::Full(bytes) => bytes.is_none(),
-            Kind::Stream(body) => body.is_end_stream(),
+            Kind::Stream(body) | Kind::File(body) => body.is_end_stream(),
         }
     }
 
     fn size_hint(&self) -> SizeHint {
         match &self.0 {
             Kind::Full(bytes) => SizeHint::with_exact(bytes.as_ref().map_or(0, |b| b.len() as u64)),
-            Kind::Stream(body) => body.size_hint(),
+            Kind::Stream(body) | Kind::File(body) => body.size_hint(),
         }
     }
 }

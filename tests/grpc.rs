@@ -9,7 +9,7 @@ use echo::echo_client::EchoClient;
 use echo::echo_server::{Echo, EchoServer};
 use echo::{SayReply, SayRequest};
 use goichi::App;
-use goichi::middleware::{Claims, Jwt, RequestId};
+use goichi::middleware::{Claims, Jwt, RateLimit, RequestId};
 use tonic::{Code, Request, Response, Status};
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
@@ -91,4 +91,34 @@ async fn service_errors_pass_through() {
     let status = client.say(with_token("", Some(&token))).await.unwrap_err();
     assert_eq!(status.code(), Code::InvalidArgument);
     assert_eq!(status.message(), "text is empty");
+}
+
+#[tokio::test]
+async fn rate_limited_call_carries_retry_after() {
+    let mut app = App::new();
+    app.wrap(RateLimit::new(1, std::time::Duration::from_secs(60)));
+    app.grpc(EchoServer::new(EchoService));
+    let addr = start(app).await;
+    let mut client = EchoClient::connect(format!("http://{addr}")).await.unwrap();
+
+    client.say(with_token("hi", None)).await.unwrap();
+    let status = client.say(with_token("hi", None)).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable);
+    assert_eq!(status.message(), "too many requests");
+    let retry: u64 = status
+        .metadata()
+        .get("retry-after")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((59..=60).contains(&retry), "{retry}");
+    let pushback = status
+        .metadata()
+        .get("grpc-retry-pushback-ms")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(pushback, (retry * 1000).to_string());
 }

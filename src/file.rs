@@ -331,7 +331,7 @@ fn file_body(file: File, len: u64) -> Body {
             (file, left - n as u64),
         )))
     });
-    Body::new(StreamBody::new(stream))
+    Body::file(StreamBody::new(stream))
 }
 
 fn truncate(time: SystemTime) -> Option<SystemTime> {

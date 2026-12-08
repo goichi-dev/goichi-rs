@@ -12,7 +12,9 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 - `RateLimit` middleware: per-client limits (`limit` per `window`, refilled
   evenly, configurable `burst`) answered with `429 {"error":"too many
-  requests"}` and `Retry-After`. Clients are keyed by the TCP peer address,
+  requests, slow down"}` (as goichi) and `Retry-After`; a rate-limited gRPC
+  call gets `UNAVAILABLE` with `retry-after` and `grpc-retry-pushback-ms`
+  metadata. Clients are keyed by the TCP peer address,
   never by `X-Forwarded-For` / `X-Real-IP` unless the peer is listed in
   `trusted_proxies` (then the rightmost untrusted hop); IPv6 is grouped by
   `/64`; `key` takes a custom key function. Idle entries expire and the number
@@ -23,11 +25,19 @@ While the version is `0.0.x`, any release may contain breaking changes.
   a second response. Streaming bodies (SSE, WebSocket, gRPC, files) are not
   cut. The default is 30 seconds.
 - `Compress` middleware: gzip or deflate by `Accept-Encoding` q-values for
-  complete bodies of at least 1024 bytes with a compressible type; skips
-  streaming bodies, `text/event-stream`, `HEAD`, `1xx`/`204`/`206`/`304`,
-  `Content-Range`, existing `Content-Encoding` and `Cache-Control:
-  no-transform`; adds `Vary: Accept-Encoding` and weakens a strong `ETag`.
-  New dependency: `flate2` (pure-Rust `miniz_oxide` backend).
+  complete bodies and for files from `send_file` / `download` (compressed as
+  they stream, never read whole) of at least 1024 bytes with a compressible
+  type; skips other streaming bodies, `text/event-stream`, `HEAD`, `Range` /
+  `If-Range` requests, `1xx`/`204`/`206`/`304`, `Content-Range`, existing
+  `Content-Encoding` and `Cache-Control: no-transform`; adds
+  `Vary: Accept-Encoding`, drops `Accept-Ranges` and weakens a strong `ETag`
+  on compressed responses. New dependency: `flate2` (pure-Rust `miniz_oxide`
+  backend).
+
+### Changed
+
+- gRPC error responses made from an HTTP error keep its `Retry-After`, and
+  add `grpc-retry-pushback-ms` from it.
 
 ## [0.0.2] - 2026-12-08
 

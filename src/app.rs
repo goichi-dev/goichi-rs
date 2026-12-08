@@ -666,10 +666,24 @@ fn grpc_status(res: Response) -> Response {
     let (parts, _) = res.into_parts();
     let mut out = Response::new(crate::Body::empty());
     let headers = out.headers_mut();
-    for name in ["x-request-id", "vary", "access-control-allow-origin"] {
+    for name in [
+        "x-request-id",
+        "vary",
+        "access-control-allow-origin",
+        "retry-after",
+    ] {
         if let Some(value) = parts.headers.get(name) {
             headers.insert(HeaderName::from_static(name), value.clone());
         }
+    }
+    if let Some(ms) = parts
+        .headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .and_then(|secs| secs.checked_mul(1000))
+    {
+        headers.insert("grpc-retry-pushback-ms", HeaderValue::from(ms));
     }
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/grpc"));
     headers.insert("grpc-status", HeaderValue::from_static(code));

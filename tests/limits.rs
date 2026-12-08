@@ -61,7 +61,7 @@ async fn rate_limit_answers_429_with_retry_after() {
     }
     let res = app.test(get("/", &[])).await.unwrap();
     assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(res.body(), r#"{"error":"too many requests"}"#);
+    assert_eq!(res.body(), r#"{"error":"too many requests, slow down"}"#);
     assert_eq!(header(&res, "retry-after"), Some("30"));
     assert_eq!(header(&res, "x-content-type-options"), Some("nosniff"));
 }
@@ -477,5 +477,172 @@ async fn hostile_accept_encoding_is_harmless() {
             header(&res, "content-length").unwrap(),
             res.body().len().to_string()
         );
+    }
+}
+
+struct Dir(std::path::PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn file_tree(tag: &str) -> (Dir, Vec<u8>) {
+    let dir = std::env::temp_dir().join(format!("goichi-compress-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let big: Vec<u8> = (0..120_000u32)
+        .flat_map(|i| format!("line {i} of the served file\n").into_bytes())
+        .collect();
+    std::fs::write(dir.join("big.txt"), &big).unwrap();
+    std::fs::write(dir.join("small.txt"), "tiny").unwrap();
+    std::fs::write(dir.join("image.png"), vec![b'a'; 50_000]).unwrap();
+    (Dir(dir), big)
+}
+
+fn file_app(root: std::path::PathBuf) -> App {
+    let mut app = App::new();
+    app.wrap(Compress::new());
+    let files = root.clone();
+    app.get("/files/*path", move |c: Context| {
+        let root = files.clone();
+        async move {
+            let path = c.param("path").unwrap_or_default();
+            c.send_file(&root, &path).await
+        }
+    });
+    app.get("/dl/*path", move |c: Context| {
+        let root = root.clone();
+        async move {
+            let path = c.param("path").unwrap_or_default();
+            c.download(&root, &path, "report.txt").await
+        }
+    });
+    app
+}
+
+#[tokio::test]
+async fn files_from_disk_are_compressed_as_a_stream() {
+    let (dir, big) = file_tree("stream");
+    let mut app = file_app(dir.0.clone());
+    let expected = String::from_utf8(big.clone()).unwrap();
+
+    let res = app
+        .test(get("/files/big.txt", &[("accept-encoding", "gzip")]))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(header(&res, "content-encoding"), Some("gzip"));
+    assert_eq!(header(&res, "content-length"), None);
+    assert_eq!(header(&res, "transfer-encoding"), Some("chunked"));
+    assert_eq!(header(&res, "accept-ranges"), None);
+    assert_eq!(header(&res, "vary"), Some("Accept-Encoding"));
+    assert!(header(&res, "last-modified").is_some());
+    assert!(res.body().len() < big.len() / 3);
+    assert_eq!(gunzip(res.body()), expected);
+
+    let res = app
+        .test(get("/files/big.txt", &[("accept-encoding", "deflate")]))
+        .await
+        .unwrap();
+    assert_eq!(header(&res, "content-encoding"), Some("deflate"));
+    let mut out = String::new();
+    flate2::read::ZlibDecoder::new(&res.body()[..])
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(out, expected);
+
+    let res = app
+        .test(get("/dl/big.txt", &[("accept-encoding", "gzip")]))
+        .await
+        .unwrap();
+    assert_eq!(header(&res, "content-encoding"), Some("gzip"));
+    assert!(
+        header(&res, "content-disposition")
+            .unwrap()
+            .starts_with("attachment")
+    );
+    assert_eq!(gunzip(res.body()), expected);
+
+    let res = app.test(get("/files/big.txt", &[])).await.unwrap();
+    assert_eq!(header(&res, "content-encoding"), None);
+    assert_eq!(header(&res, "accept-ranges"), Some("bytes"));
+    assert_eq!(header(&res, "vary"), Some("Accept-Encoding"));
+    assert_eq!(
+        header(&res, "content-length").unwrap(),
+        big.len().to_string()
+    );
+    assert_eq!(res.body(), &big[..]);
+}
+
+#[tokio::test]
+async fn file_ranges_and_conditionals_stay_identity() {
+    let (dir, big) = file_tree("range");
+    let mut app = file_app(dir.0.clone());
+    let gz = ("accept-encoding", "gzip");
+
+    let res = app
+        .test(get("/files/big.txt", &[gz, ("range", "bytes=100-199")]))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(header(&res, "content-encoding"), None);
+    assert_eq!(
+        header(&res, "content-range").unwrap(),
+        format!("bytes 100-199/{}", big.len())
+    );
+    assert_eq!(header(&res, "content-length"), Some("100"));
+    assert_eq!(header(&res, "accept-ranges"), Some("bytes"));
+    assert_eq!(res.body(), &big[100..200]);
+
+    let full = app.test(get("/files/big.txt", &[gz])).await.unwrap();
+    let modified = header(&full, "last-modified").unwrap().to_owned();
+
+    let res = app
+        .test(get(
+            "/files/big.txt",
+            &[
+                gz,
+                ("range", "bytes=0-9"),
+                ("if-range", "Mon, 01 Jan 2001 00:00:00 GMT"),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(header(&res, "content-encoding"), None);
+    assert_eq!(res.body(), &big[..]);
+
+    let res = app
+        .test(get("/files/big.txt", &[gz, ("range", "bytes=5000000-")]))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(header(&res, "content-encoding"), None);
+
+    let res = app
+        .test(get(
+            "/files/big.txt",
+            &[gz, ("if-modified-since", &modified)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(header(&res, "content-encoding"), None);
+
+    let res = app
+        .test(req("HEAD", "/files/big.txt", &[gz]))
+        .await
+        .unwrap();
+    assert_eq!(header(&res, "content-encoding"), None);
+    assert_eq!(
+        header(&res, "content-length").unwrap(),
+        big.len().to_string()
+    );
+
+    for path in ["/files/small.txt", "/files/image.png"] {
+        let res = app.test(get(path, &[gz])).await.unwrap();
+        assert_eq!(header(&res, "content-encoding"), None, "{path}");
+        assert_eq!(header(&res, "accept-ranges"), Some("bytes"), "{path}");
     }
 }
