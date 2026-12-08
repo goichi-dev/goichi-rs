@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-08
+
 ### Added
 
 - HTTPS served by the app (feature `tls`, rustls + tokio-rustls with the
