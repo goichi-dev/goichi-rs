@@ -484,7 +484,7 @@ server handler:
 #[tool_router]
 impl Tools {
     #[tool(description = "Returns the caller's user name")]
-    async fn whoami(&self, Extension(parts): Extension<http::request::Parts>) -> String {
+    async fn whoami(&self, Extension(parts): Extension<goichi::http::request::Parts>) -> String {
         parts.extensions.get::<Claims>().and_then(Claims::subject).unwrap_or_default().to_owned()
     }
 }

@@ -8,6 +8,11 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `goichi::http` re-exports the `http` crate, so types such as
+  `http::request::Parts` (for MCP tools) need no `http` dependency of your own.
+
 ## [0.0.1] - 2026-12-08
 
 First release on crates.io.
