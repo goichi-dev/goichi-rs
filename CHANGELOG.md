@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-08
+
 ### Added
 
 - `RateLimit` middleware: per-client limits (`limit` per `window`, refilled

@@ -78,7 +78,7 @@ WebSocket/TLS, and HTTPS upstreams for the HTTP proxy.
 
 ```toml
 [dependencies]
-goichi = "0.0.2"
+goichi = "0.0.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde_json = "1"
 ```
@@ -552,7 +552,7 @@ build a `StreamableHttpService` with your `allowed_hosts` and pass it to
 Enable the `grpc` feature and hand `app.grpc` any tonic service:
 
 ```toml
-goichi = { version = "0.0.2", features = ["grpc"] }
+goichi = { version = "0.0.3", features = ["grpc"] }
 tonic = "0.14"
 ```
 
