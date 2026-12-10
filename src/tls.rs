@@ -208,6 +208,17 @@ pub(crate) mod config {
             self
         }
 
+        #[cfg(feature = "mqtt")]
+        pub(crate) fn mqtt_acceptor(&self) -> Acceptor {
+            let mut server = (*self.server).clone();
+            server.alpn_protocols.clear();
+            Acceptor {
+                inner: TlsAcceptor::from(Arc::new(server)),
+                timeout: self.handshake_timeout,
+                hsts: None,
+            }
+        }
+
         pub(crate) fn acceptor(&self) -> Acceptor {
             Acceptor {
                 inner: TlsAcceptor::from(self.server.clone()),

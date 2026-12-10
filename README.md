@@ -48,8 +48,8 @@ already trusts. goichi-rs adds the layer on top.
   feature `proxy-tls`); `TcpProxy` does the same for
   raw TCP (Postgres, MySQL, Redis).
 - MQTT broker (feature `mqtt`): `app.mqtt(Mqtt::new(":1883").jwt(jwt))` runs an
-  embedded MQTT 3.1.1 broker (MQTT 5 on a second port with `.v5`) beside the
-  HTTP server, with topic handlers, a
+  embedded MQTT 3.1.1 and MQTT 5 broker beside the HTTP server, with TLS
+  (feature `tls`), topic handlers, a
   `Publisher` for application code and the same `Jwt` checking CONNECT.
 - MCP (feature `mcp`): `app.mcp("/mcp", factory)` serves a Model Context
   Protocol server (rmcp, Streamable HTTP) behind the same middleware.
@@ -82,7 +82,7 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 ## Planned
 
-Following goichi: MQTT over TLS.
+Nothing outstanding from goichi.
 
 ## Install
 
@@ -556,7 +556,6 @@ use goichi::mqtt::Mqtt;
 
 let jwt = Jwt::new(SECRET);
 let broker = Mqtt::new(":1883")
-    .v5(":1884")                           // MQTT 5 clients, same topics
     .jwt(jwt.clone())                      // token as the CONNECT password
     .subscribe("sensors/+/temp", |topic, payload| async move {
         println!("{topic}: {}", String::from_utf8_lossy(&payload));
@@ -583,12 +582,19 @@ anyone may connect, so such a broker must listen on a loopback address
 you trust. Handlers receive every message on matching topics, and a
 `Publisher` sends from HTTP handlers or anywhere else.
 
-`Mqtt::new` serves MQTT 3.1.1. rumqttd serves each protocol version on its own
-port, so `.v5(addr)` adds a port for MQTT 5 clients; both share the same
-topics, `jwt`, limits and handlers, and the loopback rule applies to each
-address. The broker has no TLS of its own yet: put a TLS terminator (nginx
-`stream`, stunnel, a load balancer) in front of it when clients connect over
-networks you do not trust.
+Every port speaks MQTT 3.1.1 and MQTT 5; the version is read from each
+client's CONNECT, and clients of both versions share the same topics. rumqttd's
+router keeps the topics, sessions and QoS state, while goichi accepts the
+connections: a client gets 10 seconds to finish TLS and send CONNECT, the
+token is checked before a session exists, packets larger than `max_payload`
+close the connection, and `max_connections` counts sockets that have not sent
+CONNECT yet. A client that vanishes without DISCONNECT has its will published
+(after the MQTT 5 will delay); QoS 2 wills are delivered at QoS 1.
+
+With the `tls` feature, `.tls(TlsConfig::from_pem_files("cert.pem", "key.pem")?)`
+serves MQTT over TLS on every address of the broker, with the same TLS
+versions, handshake timeout and optional client certificates as HTTPS.
+`.v5(addr)` adds a second address.
 
 ## MCP
 

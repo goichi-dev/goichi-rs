@@ -259,3 +259,158 @@ async fn v5_clients_share_topics_with_handlers_and_the_publisher() {
         assert_ne!(outcome, Ok(Code5::Success), "{password:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_protocol_versions_share_one_port() {
+    use rumqttc::v5::Event as Event5;
+    use rumqttc::v5::mqttbytes::QoS as QoS5;
+    use rumqttc::v5::mqttbytes::v5::Packet as Packet5;
+
+    let port = free_port();
+    Mqtt::new(&format!("127.0.0.1:{port}"))
+        .jwt(Jwt::new(SECRET))
+        .start()
+        .unwrap();
+    let token = token();
+
+    let (v5, mut v5_events) = v5_connect("listener-5", port, Some(&token)).await;
+    v5.subscribe("chat/#", QoS5::AtLeastOnce).await.unwrap();
+    let (v4, mut v4_events) = connect("talker-4", port, Some(&token)).await;
+    tokio::spawn(async move { while v4_events.poll().await.is_ok() {} });
+
+    let mut received = None;
+    let mut published = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while received.is_none() && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(200), v5_events.poll()).await {
+            Ok(Ok(Event5::Incoming(Packet5::SubAck(_)))) if !published => {
+                v4.publish("chat/room", QoS::AtLeastOnce, false, "from v4")
+                    .await
+                    .unwrap();
+                published = true;
+            }
+            Ok(Ok(Event5::Incoming(Packet5::Publish(p)))) => {
+                received = Some(String::from_utf8_lossy(&p.payload).into_owned());
+            }
+            Ok(Err(err)) => panic!("v5 client: {err}"),
+            _ => {}
+        }
+    }
+    assert_eq!(received.as_deref(), Some("from v4"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wills_are_published_only_when_a_client_vanishes() {
+    let port = free_port();
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    Mqtt::new(&format!("127.0.0.1:{port}"))
+        .jwt(Jwt::new(SECRET))
+        .subscribe("status/#", move |topic, payload| {
+            let seen_tx = seen_tx.clone();
+            async move {
+                let _ = seen_tx.send(format!("{topic}={}", String::from_utf8_lossy(&payload)));
+            }
+        })
+        .start()
+        .unwrap();
+    let token = token();
+
+    let with_will = |id: &str| {
+        let mut o = options(id, port, Some(&token));
+        o.set_last_will(rumqttc::LastWill::new(
+            format!("status/{id}"),
+            "offline",
+            QoS::AtLeastOnce,
+            false,
+        ));
+        AsyncClient::new(o, 16)
+    };
+
+    let (polite, mut polite_events) = with_will("polite");
+    wait_connack(&mut polite_events).await;
+    polite.disconnect().await.unwrap();
+    while polite_events.poll().await.is_ok() {}
+
+    let (_vanishing, mut vanishing_events) = with_will("vanishing");
+    wait_connack(&mut vanishing_events).await;
+    drop(vanishing_events);
+
+    let got = tokio::time::timeout(Duration::from_secs(10), seen.recv())
+        .await
+        .expect("a will arrived");
+    assert_eq!(got.as_deref(), Some("status/vanishing=offline"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), seen.recv())
+            .await
+            .is_err(),
+        "a clean disconnect must not publish the will"
+    );
+}
+
+async fn wait_connack(events: &mut rumqttc::EventLoop) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Event::Incoming(Packet::ConnAck(ack)) = events.poll().await.unwrap() {
+                assert_eq!(ack.code, ConnectReturnCode::Success);
+                return;
+            }
+        }
+    })
+    .await
+    .expect("connack");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_and_foreign_connections_do_not_hold_up_clients() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let port = free_port();
+    Mqtt::new(&format!("127.0.0.1:{port}"))
+        .jwt(Jwt::new(SECRET))
+        .start()
+        .unwrap();
+    let _silent: Vec<_> = futures_join(port, 20).await;
+
+    let mut http = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    http.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = [0u8; 16];
+    let closed = tokio::time::timeout(Duration::from_secs(2), http.read(&mut buf))
+        .await
+        .expect("a foreign protocol is closed at once");
+    assert!(matches!(closed, Ok(0) | Err(_)));
+
+    let token = token();
+    let (_client, mut events) = connect("busy", port, Some(&token)).await;
+    tokio::time::timeout(Duration::from_secs(2), wait_connack(&mut events))
+        .await
+        .expect("a real client is served next to silent ones");
+}
+
+async fn futures_join(port: u16, n: usize) -> Vec<tokio::net::TcpStream> {
+    let mut held = Vec::new();
+    for _ in 0..n {
+        held.push(
+            tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap(),
+        );
+    }
+    held
+}
+
+#[test]
+fn a_taken_port_is_an_error_from_start() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let err = Mqtt::new(&format!("127.0.0.1:{port}"))
+        .jwt(Jwt::new(SECRET))
+        .start()
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse, "{err}");
+}
