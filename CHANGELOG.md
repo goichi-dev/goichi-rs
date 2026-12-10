@@ -8,6 +8,14 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- **`serde_json` 1.0.157 or later is required.** Earlier 1.0.15x releases are
+  affected by RUSTSEC-2026-0649, RUSTSEC-2026-0650 (a stack overflow on
+  untrusted input, which a JSON request body is) and RUSTSEC-2026-0659. The
+  requirement used to be 1.0.154, so a project whose lockfile already held an
+  affected version kept it when it added goichi.
+
 ## [0.0.5] - 2026-12-08
 
 ### Fixed
