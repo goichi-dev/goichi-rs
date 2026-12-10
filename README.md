@@ -44,7 +44,8 @@ already trusts. goichi-rs adds the layer on top.
   service behind the same middleware.
 - Reverse proxy (feature `proxy`): `app.proxy("/api", proxy)` with round
   robin, random, least-connection or IP-hash balancing, weights, health
-  checks, retries and WebSocket passthrough; `TcpProxy` does the same for
+  checks, retries and WebSocket passthrough (`https://` upstreams with
+  feature `proxy-tls`); `TcpProxy` does the same for
   raw TCP (Postgres, MySQL, Redis).
 - MQTT broker (feature `mqtt`): `app.mqtt(Mqtt::new(":1883").jwt(jwt))` runs an
   embedded MQTT 3.1.1 broker beside the HTTP server, with topic handlers, a
@@ -79,7 +80,7 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 ## Planned
 
 Following goichi: ConnectRPC, GraphQL subscriptions, MQTT 5 and MQTT over
-WebSocket/TLS, and HTTPS upstreams for the HTTP proxy.
+WebSocket/TLS.
 
 ## Install
 
@@ -527,7 +528,10 @@ received and drops the client's own forwarding claims, unless that connection
 comes from one of `trusted_proxies` (then the chain is extended). It drops hop-by-hop headers, streams
 bodies both ways and passes WebSocket upgrades through. Requests without a
 body are retried on another target; an unreachable upstream gives `502`, a
-slow one `504`. Upstreams are plain HTTP for now.
+slow one `504`. With the `proxy-tls` feature, `https://` targets work too,
+verified against the system's root certificates, or against your own
+`rustls::ClientConfig` passed to `tls_config` (a private CA, client
+certificates); without it an `https://` target panics at `build`.
 
 `TcpProxy` balances raw TCP connections the same way, probing targets by
 connecting to them:
