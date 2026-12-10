@@ -21,6 +21,7 @@ pub use balance::{Balance, HealthCheck, Target};
 pub use tcp::{TcpProxy, TcpProxyBuilder};
 
 use crate::chain::BoxHandler;
+use crate::forwarded::{Cidr, canonical, client_ip, is_trusted};
 use crate::{Body, BoxFuture, Context, Error, Response, Result};
 
 const HOP_BY_HOP: [HeaderName; 8] = [
@@ -34,9 +35,28 @@ const HOP_BY_HOP: [HeaderName; 8] = [
     header::TRANSFER_ENCODING,
 ];
 
+const CLIENT_CLAIMS: [&str; 10] = [
+    "x-forwarded-for",
+    "x-forwarded-proto",
+    "x-forwarded-host",
+    "x-forwarded-user",
+    "x-forwarded-port",
+    "x-forwarded-prefix",
+    "x-real-ip",
+    "forwarded",
+    "cf-connecting-ip",
+    "true-client-ip",
+];
+
 /// A reverse proxy to one or more upstream HTTP services. Register it with
 /// `App::proxy`, which runs it behind the app's middleware, so `Jwt`,
 /// `Cors` and the rest guard the upstreams too.
+///
+/// Forwarding headers are rebuilt for every request: `X-Forwarded-For`,
+/// `X-Real-IP`, `X-Forwarded-Proto` and `X-Forwarded-Host` describe the
+/// connection the proxy really received, and the client's own claims
+/// (`Forwarded`, `CF-Connecting-IP`, `True-Client-IP`, `X-Forwarded-*`) are
+/// dropped, unless the connection comes from one of `trusted_proxies`.
 ///
 /// Upstreams are reached over plain HTTP (HTTP/1.1). The request body is
 /// streamed, so only requests without a body are retried on another
@@ -56,6 +76,7 @@ struct Inner {
     timeout: Duration,
     retries: usize,
     health: Option<HealthCheck>,
+    trusted: Vec<Cidr>,
     started: Once,
 }
 
@@ -69,6 +90,7 @@ pub struct ProxyBuilder {
     timeout: Duration,
     retries: usize,
     health: Option<HealthCheck>,
+    trusted: Vec<Cidr>,
 }
 
 impl Proxy {
@@ -89,6 +111,7 @@ impl Proxy {
             timeout: Duration::from_secs(30),
             retries: 0,
             health: None,
+            trusted: Vec::new(),
         }
     }
 
@@ -128,10 +151,17 @@ impl Proxy {
     async fn forward(&self, c: Context) -> Result<Response> {
         self.start_health_checks();
         let inner = &self.inner;
-        let client_ip = c
-            .remote_addr()
-            .map(|a| a.ip().to_string())
-            .unwrap_or_default();
+        let peer = c.remote_addr();
+        let trusted = peer.is_some_and(|p| is_trusted(canonical(p.ip()), &inner.trusted));
+        let forwarded = Forwarded {
+            peer: peer
+                .map(|p| canonical(p.ip()).to_string())
+                .unwrap_or_default(),
+            client: client_ip(peer, c.headers(), &inner.trusted).to_string(),
+            trusted,
+            tls: c.tls().is_some(),
+        };
+        let client_ip = forwarded.client.clone();
         let host = c.header(header::HOST.as_str()).map(str::to_owned);
         let upgrade = c.headers().contains_key(header::UPGRADE);
         let path = self.rewrite(c.path());
@@ -141,7 +171,7 @@ impl Proxy {
         let retryable = hyper::body::Body::is_end_stream(req.body()) && !upgrade;
         let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
         let (mut parts, body) = req.into_parts();
-        prepare_headers(&mut parts.headers, upgrade, &client_ip, host.as_deref());
+        prepare_headers(&mut parts.headers, upgrade, &forwarded, host.as_deref());
         if let Some(host) = &inner.host {
             parts.headers.insert(header::HOST, host.clone());
         }
@@ -277,6 +307,30 @@ impl ProxyBuilder {
         self
     }
 
+    /// Proxies in front of this one whose forwarding headers are believed,
+    /// as addresses or networks such as `10.0.0.0/8`. From them the client
+    /// chain in `X-Forwarded-For` is extended and `X-Forwarded-Proto` and the
+    /// other forwarding headers are passed on; from anyone else they are
+    /// replaced or dropped. Defaults to none.
+    ///
+    /// # Panics
+    ///
+    /// When an entry is not a valid address or network.
+    pub fn trusted_proxies<I, S>(mut self, proxies: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.trusted = proxies
+            .into_iter()
+            .map(|p| {
+                let p = p.as_ref();
+                Cidr::parse(p).unwrap_or_else(|| panic!("proxy: invalid trusted proxy {p:?}"))
+            })
+            .collect();
+        self
+    }
+
     /// Finishes the proxy.
     ///
     /// # Panics
@@ -293,6 +347,7 @@ impl ProxyBuilder {
                 timeout: self.timeout,
                 retries: self.retries,
                 health: self.health,
+                trusted: self.trusted,
                 started: Once::new(),
             }),
         }
@@ -319,7 +374,14 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     headers.remove(header::UPGRADE);
 }
 
-fn prepare_headers(headers: &mut HeaderMap, upgrade: bool, client_ip: &str, host: Option<&str>) {
+struct Forwarded {
+    peer: String,
+    client: String,
+    trusted: bool,
+    tls: bool,
+}
+
+fn prepare_headers(headers: &mut HeaderMap, upgrade: bool, fwd: &Forwarded, host: Option<&str>) {
     let upgrade_value = headers.get(header::UPGRADE).cloned();
     strip_hop_by_hop(headers);
     if upgrade && let Some(value) = upgrade_value {
@@ -327,24 +389,67 @@ fn prepare_headers(headers: &mut HeaderMap, upgrade: bool, client_ip: &str, host
         headers.insert(header::UPGRADE, value);
     }
 
-    if !client_ip.is_empty() {
-        let forwarded = match headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            Some(prior) => format!("{prior}, {client_ip}"),
-            None => client_ip.to_owned(),
+    let disguised: Vec<HeaderName> = headers
+        .keys()
+        .filter(|name| name.as_str().contains('_'))
+        .filter(|name| CLIENT_CLAIMS.contains(&name.as_str().replace('_', "-").as_str()))
+        .cloned()
+        .collect();
+    for name in disguised {
+        headers.remove(name);
+    }
+
+    let prior_for = fwd
+        .trusted
+        .then(|| join_values(headers, "x-forwarded-for"))
+        .flatten();
+    let prior_proto = fwd
+        .trusted
+        .then(|| {
+            headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(',').next())
+                .map(|v| v.trim().to_ascii_lowercase())
+        })
+        .flatten()
+        .filter(|v| v == "http" || v == "https");
+    if !fwd.trusted {
+        for name in CLIENT_CLAIMS {
+            headers.remove(name);
+        }
+    }
+
+    if !fwd.peer.is_empty() {
+        let chain = match prior_for {
+            Some(prior) => format!("{prior}, {}", fwd.peer),
+            None => fwd.peer.clone(),
         };
-        if let Ok(value) = HeaderValue::from_str(&forwarded) {
+        if let Ok(value) = HeaderValue::from_str(&chain) {
             headers.insert("x-forwarded-for", value);
         }
-        if let Ok(value) = HeaderValue::from_str(client_ip) {
+        if let Ok(value) = HeaderValue::from_str(&fwd.client) {
             headers.insert("x-real-ip", value);
         }
     }
     if let Some(host) = host.and_then(|h| HeaderValue::from_str(h).ok()) {
         headers.insert("x-forwarded-host", host);
     }
-    if !headers.contains_key("x-forwarded-proto") {
-        headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
+    let proto = prior_proto.unwrap_or_else(|| if fwd.tls { "https" } else { "http" }.to_owned());
+    if let Ok(value) = HeaderValue::from_str(&proto) {
+        headers.insert("x-forwarded-proto", value);
     }
+}
+
+fn join_values(headers: &HeaderMap, name: &str) -> Option<String> {
+    let values: Vec<&str> = headers
+        .get_all(name)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .collect();
+    (!values.is_empty()).then(|| values.join(", "))
 }
 
 #[cfg(test)]
@@ -364,8 +469,7 @@ mod tests {
         assert_eq!(plain.rewrite("/api"), "/");
     }
 
-    #[test]
-    fn strips_hop_by_hop_and_sets_forwarding() {
+    fn spoofed() -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::CONNECTION,
@@ -373,15 +477,70 @@ mod tests {
         );
         headers.insert("x-secret", HeaderValue::from_static("1"));
         headers.insert("keep-alive", HeaderValue::from_static("timeout=5"));
-        headers.insert("x-forwarded-for", HeaderValue::from_static("1.1.1.1"));
+        headers.append("x-forwarded-for", HeaderValue::from_static("1.1.1.1"));
+        headers.append("x-forwarded-for", HeaderValue::from_static("2.2.2.2"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        headers.insert("x-forwarded-host", HeaderValue::from_static("evil"));
+        headers.insert("x-forwarded-user", HeaderValue::from_static("admin"));
+        headers.insert("x-real-ip", HeaderValue::from_static("7.7.7.7"));
+        headers.insert("forwarded", HeaderValue::from_static("for=8.8.8.8"));
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("6.6.6.6"));
+        headers.insert("true-client-ip", HeaderValue::from_static("5.5.5.5"));
+        headers.insert("x_forwarded_for", HeaderValue::from_static("9.9.9.9"));
         headers.insert("authorization", HeaderValue::from_static("Bearer t"));
-        prepare_headers(&mut headers, false, "2.2.2.2", Some("example.com"));
+        headers
+    }
+
+    #[test]
+    fn replaces_forwarding_from_untrusted_clients() {
+        let mut headers = spoofed();
+        let fwd = Forwarded {
+            peer: "203.0.113.4".into(),
+            client: "203.0.113.4".into(),
+            trusted: false,
+            tls: false,
+        };
+        prepare_headers(&mut headers, false, &fwd, Some("example.com"));
         assert!(headers.get("x-secret").is_none());
         assert!(headers.get("keep-alive").is_none());
         assert!(headers.get(header::CONNECTION).is_none());
-        assert_eq!(headers["x-forwarded-for"], "1.1.1.1, 2.2.2.2");
-        assert_eq!(headers["x-real-ip"], "2.2.2.2");
+        assert_eq!(headers.get_all("x-forwarded-for").iter().count(), 1);
+        assert_eq!(headers["x-forwarded-for"], "203.0.113.4");
+        assert_eq!(headers["x-real-ip"], "203.0.113.4");
+        assert_eq!(headers["x-forwarded-proto"], "http");
         assert_eq!(headers["x-forwarded-host"], "example.com");
+        for gone in [
+            "x-forwarded-user",
+            "forwarded",
+            "cf-connecting-ip",
+            "true-client-ip",
+            "x_forwarded_for",
+        ] {
+            assert!(headers.get(gone).is_none(), "{gone}");
+        }
         assert_eq!(headers["authorization"], "Bearer t");
+
+        let mut tls = spoofed();
+        prepare_headers(&mut tls, false, &Forwarded { tls: true, ..fwd }, None);
+        assert_eq!(tls["x-forwarded-proto"], "https");
+    }
+
+    #[test]
+    fn extends_forwarding_from_trusted_proxies() {
+        let mut headers = spoofed();
+        let fwd = Forwarded {
+            peer: "10.0.0.2".into(),
+            client: "2.2.2.2".into(),
+            trusted: true,
+            tls: false,
+        };
+        prepare_headers(&mut headers, false, &fwd, Some("example.com"));
+        assert_eq!(headers["x-forwarded-for"], "1.1.1.1, 2.2.2.2, 10.0.0.2");
+        assert_eq!(headers["x-real-ip"], "2.2.2.2");
+        assert_eq!(headers["x-forwarded-proto"], "https");
+        assert_eq!(headers["x-forwarded-host"], "example.com");
+        assert_eq!(headers["x-forwarded-user"], "admin");
+        assert_eq!(headers["forwarded"], "for=8.8.8.8");
+        assert!(headers.get("x_forwarded_for").is_none());
     }
 }

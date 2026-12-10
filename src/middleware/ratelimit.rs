@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use hyper::StatusCode;
-use hyper::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+use hyper::header::{HeaderValue, RETRY_AFTER};
 
 use crate::context::json_error;
+use crate::forwarded::{Cidr, canonical, client_ip};
 use crate::{BoxFuture, Context, Middleware, Next, Response, Result};
 
 const SHARDS: usize = 16;
@@ -80,12 +81,6 @@ enum Key {
 enum Decision {
     Allow,
     Deny(u64),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Cidr {
-    addr: IpAddr,
-    prefix: u8,
 }
 
 impl std::fmt::Debug for RateLimit {
@@ -328,91 +323,11 @@ fn retry_after_secs(nanos: u64) -> u64 {
     nanos.div_ceil(1_000_000_000).max(1)
 }
 
-fn client_ip(peer: Option<SocketAddr>, headers: &HeaderMap, trusted: &[Cidr]) -> IpAddr {
-    let Some(peer) = peer.map(|p| canonical(p.ip())) else {
-        return IpAddr::V6(Ipv6Addr::UNSPECIFIED);
-    };
-    if !is_trusted(peer, trusted) {
-        return peer;
-    }
-    let mut client = peer;
-    let mut hops: Vec<&str> = Vec::new();
-    for value in headers.get_all("x-forwarded-for") {
-        let Ok(value) = value.to_str() else {
-            return client;
-        };
-        hops.extend(value.split(','));
-    }
-    for hop in hops.iter().rev() {
-        let Ok(ip) = hop.trim().parse::<IpAddr>() else {
-            return client;
-        };
-        client = canonical(ip);
-        if !is_trusted(client, trusted) {
-            return client;
-        }
-    }
-    client
-}
-
-fn is_trusted(ip: IpAddr, trusted: &[Cidr]) -> bool {
-    trusted.iter().any(|c| c.contains(ip))
-}
-
-fn canonical(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        v4 => v4,
-    }
-}
-
 fn group(ip: IpAddr) -> IpAddr {
     match canonical(ip) {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
         v4 => v4,
     }
-}
-
-impl Cidr {
-    fn parse(text: &str) -> Option<Self> {
-        let (addr, prefix) = match text.split_once('/') {
-            Some((addr, prefix)) => (addr, Some(prefix)),
-            None => (text, None),
-        };
-        let addr = canonical(addr.trim().parse::<IpAddr>().ok()?);
-        let max = if addr.is_ipv4() { 32 } else { 128 };
-        let prefix = match prefix {
-            Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
-                p.parse::<u8>().ok().filter(|&p| p <= max)?
-            }
-            Some(_) => return None,
-            None => max,
-        };
-        Some(Self { addr, prefix })
-    }
-
-    fn contains(&self, ip: IpAddr) -> bool {
-        match (self.addr, canonical(ip)) {
-            (IpAddr::V4(net), IpAddr::V4(ip)) => masked(
-                u128::from(u32::from(net)),
-                u128::from(u32::from(ip)),
-                32,
-                self.prefix,
-            ),
-            (IpAddr::V6(net), IpAddr::V6(ip)) => {
-                masked(u128::from(net), u128::from(ip), 128, self.prefix)
-            }
-            _ => false,
-        }
-    }
-}
-
-fn masked(net: u128, ip: u128, bits: u8, prefix: u8) -> bool {
-    if prefix == 0 {
-        return true;
-    }
-    let shift = u32::from(bits - prefix);
-    (net >> shift) == (ip >> shift)
 }
 
 impl Middleware for RateLimit {
@@ -439,6 +354,9 @@ impl Middleware for RateLimit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddr;
+
+    use hyper::header::HeaderMap;
 
     const SEC: u64 = 1_000_000_000;
 

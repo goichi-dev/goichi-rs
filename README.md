@@ -522,7 +522,9 @@ app.proxy("/api", users);                  // /api and everything under it
 
 The proxy runs behind the app's middleware, so the upstreams sit behind the
 same `Jwt`, `Cors` and logging. It sets `X-Forwarded-For`, `X-Real-IP`,
-`X-Forwarded-Host` and `X-Forwarded-Proto`, drops hop-by-hop headers, streams
+`X-Forwarded-Host` and `X-Forwarded-Proto` from the connection it really
+received and drops the client's own forwarding claims, unless that connection
+comes from one of `trusted_proxies` (then the chain is extended). It drops hop-by-hop headers, streams
 bodies both ways and passes WebSocket upgrades through. Requests without a
 body are retried on another target; an unreachable upstream gives `502`, a
 slow one `504`. Upstreams are plain HTTP for now.

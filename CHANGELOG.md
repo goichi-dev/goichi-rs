@@ -8,6 +8,21 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- **The HTTP proxy no longer passes on forwarding headers a client made up.**
+  It appended to the client's `X-Forwarded-For`, so the upstream saw a forged
+  address at the left of the chain, kept the client's `X-Forwarded-Proto`, so a
+  plain-HTTP client could make the upstream believe the request came over
+  HTTPS, set `http` on requests that arrived over TLS, and passed `Forwarded`,
+  `CF-Connecting-IP`, `True-Client-IP`, `X-Forwarded-User` and the like through
+  untouched. Now `X-Forwarded-For` and `X-Real-IP` are the connection's peer,
+  `X-Forwarded-Proto` reflects TLS, and the client's claims are dropped, unless
+  the peer is listed in the new `ProxyBuilder::trusted_proxies`; from such a
+  proxy the chain is extended and its headers are kept. Headers that spell
+  these names with `_` are always dropped. `IpHash` now balances on the same
+  trusted-aware client address. goichi (Go) fixed the same in v0.13.0.
+
 ## [0.0.7] - 2026-12-10
 
 ### Security
