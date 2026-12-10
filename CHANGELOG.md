@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.9] - 2026-12-10
+
 ### Added
 
 - **MQTT over TLS and both protocol versions on one port.** goichi now accepts
@@ -41,16 +43,16 @@ While the version is `0.0.x`, any release may contain breaking changes.
   (rumqttd serves one protocol version per port), with the same `jwt`, limits
   and handlers; messages flow between MQTT 3.1.1 and MQTT 5 clients. Its
   address follows the same loopback rule for a broker without `jwt`.
-
-### Changed
-
-- Requires `serde` 1.0.230; 1.0.229 was yanked from crates.io.
 - **HTTPS upstreams for the HTTP proxy**, behind the new `proxy-tls` feature
   (`hyper-rustls`, aws-lc-rs). `https://` targets are verified against the
   system's root certificates by default; `ProxyBuilder::tls_config` takes a
   `rustls::ClientConfig` for a private CA or client certificates. Health
   checks and WebSocket passthrough work over TLS too. Without the feature an
   `https://` target panics at `build` instead of failing every request.
+
+### Changed
+
+- Requires `serde` 1.0.230; 1.0.229 was yanked from crates.io.
 
 ### Security
 
