@@ -222,10 +222,10 @@ impl Encoder {
     }
 }
 
-type Encoded = (Option<Encoder>, std::io::Result<Bytes>);
+type Encoded = (Option<Box<Encoder>>, std::io::Result<Bytes>);
 
 enum State {
-    Ready(Encoder),
+    Ready(Box<Encoder>),
     Busy(JoinHandle<Encoded>),
     Done,
 }
@@ -239,7 +239,7 @@ impl EncodeBody {
     fn new(inner: Body, encoder: Encoder) -> Self {
         Self {
             inner,
-            state: State::Ready(encoder),
+            state: State::Ready(Box::new(encoder)),
         }
     }
 }
@@ -303,7 +303,8 @@ impl http_body::Body for EncodeBody {
                         else {
                             unreachable!()
                         };
-                        this.state = State::Busy(spawn_blocking(move || (None, encoder.finish())));
+                        this.state =
+                            State::Busy(spawn_blocking(move || (None, (*encoder).finish())));
                     }
                 },
             }

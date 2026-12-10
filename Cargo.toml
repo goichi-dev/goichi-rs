@@ -15,6 +15,7 @@ exclude = [".github/", ".claude/"]
 async-graphql = { version = "7.2.1", default-features = false, optional = true, features = ["graphiql"] }
 base64 = "0.23.1"
 bytes = "1.12.2"
+connectrpc = { version = "0.9.1", default-features = false, features = ["gzip", "json"], optional = true }
 flate2 = "1.1.11"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 getrandom = "0.4.3"
@@ -40,6 +41,7 @@ tonic = { version = "0.14.9", default-features = false, optional = true }
 tower-service = "0.3.3"
 
 [dev-dependencies]
+buffa = "0.9.2"
 async-graphql = "7.2.1"
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
@@ -63,6 +65,7 @@ proxy = ["hyper-util/client-legacy", "hyper/client", "tokio/time", "tokio/io-uti
 mcp = ["dep:rmcp"]
 graphql = ["dep:async-graphql"]
 grpc = ["dep:tonic"]
+connect = ["dep:connectrpc"]
 tls = ["dep:rustls", "dep:tokio-rustls", "tokio/time"]
 proxy-tls = ["proxy", "tls", "dep:hyper-rustls"]
 
@@ -97,6 +100,10 @@ required-features = ["proxy"]
 [[test]]
 name = "proxy_tls"
 required-features = ["proxy-tls"]
+
+[[test]]
+name = "connect"
+required-features = ["connect", "grpc"]
 
 [[test]]
 name = "mcp"

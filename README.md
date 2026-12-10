@@ -56,6 +56,8 @@ already trusts. goichi-rs adds the layer on top.
   async-graphql; resolvers read the verified `Claims` from the context.
 - gRPC (feature `grpc`): `app.grpc(tonic_service)` behind the same
   middleware; a rejected token reaches the client as `UNAUTHENTICATED`.
+- ConnectRPC (feature `connect`): `app.connect(router)` serves a `connectrpc`
+  router to Connect, gRPC and gRPC-Web clients behind the same middleware.
 - HTTPS (feature `tls`): `app.listen_tls(":443", TlsConfig::from_pem_files(..)?)`
   with rustls, HTTP/2 and HTTP/1.1 through ALPN, TLS 1.2+ only, a handshake
   timeout, optional client certificates, HSTS on TLS responses, and
@@ -79,8 +81,7 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 ## Planned
 
-Following goichi: ConnectRPC, GraphQL subscriptions, MQTT 5 and MQTT over
-WebSocket/TLS.
+Following goichi: MQTT 5 and MQTT over TLS.
 
 ## Install
 
@@ -629,6 +630,31 @@ rejection arrives as `UNAVAILABLE` with `retry-after` and
 `grpc-retry-pushback-ms` metadata. gRPC needs HTTP/2,
 which every goichi server speaks on its one port. See
 [`examples/grpc.rs`](examples/grpc.rs).
+
+## ConnectRPC
+
+Enable the `connect` feature and serve a router built with the official
+[`connectrpc`](https://crates.io/crates/connectrpc) crate; generate the service
+code with `connectrpc-build`:
+
+```toml
+goichi = { version = "0.0.7", features = ["connect"] }
+connectrpc = "0.9"
+```
+
+```rust
+let mut app = App::new();
+app.wrap(Jwt::new(SECRET));
+app.connect(Arc::new(EchoService).register(connectrpc::Router::new()));
+```
+
+Each method is served at `/<package.Service>/<Method>` to Connect (JSON or
+binary), gRPC and gRPC-Web clients, behind the same middleware as REST. The
+handler finds the verified `Claims` in `ctx.extensions()`. A request the
+middleware rejects keeps its HTTP status (`401` and so on), from which Connect
+clients derive the error code; gRPC clients get a gRPC status. To tune limits,
+compression or interceptors, build a `ConnectRpcService` and `app.mount` it at
+`/<package.Service>`.
 
 ## API reference
 
