@@ -10,6 +10,10 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- **ConnectRPC**, behind the new `connect` feature: `App::connect` serves a
+  `connectrpc::Router` (the official `connectrpc` crate) at its method paths,
+  answering Connect, gRPC and gRPC-Web clients behind the app's middleware.
+  Handlers read `Claims` from `RequestContext::extensions`.
 - **HTTPS upstreams for the HTTP proxy**, behind the new `proxy-tls` feature
   (`hyper-rustls`, aws-lc-rs). `https://` targets are verified against the
   system's root certificates by default; `ProxyBuilder::tls_config` takes a

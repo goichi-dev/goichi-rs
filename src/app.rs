@@ -298,6 +298,29 @@ macro_rules! registration {
                 self.mount(&format!("/{}", S::NAME), service)
             }
 
+            /// Serves a ConnectRPC router (the `connectrpc` crate) at its
+            /// method paths, `/<package.Service>/<Method>`, behind the app's
+            /// middleware. It answers the Connect, gRPC and gRPC-Web
+            /// protocols. Handlers find values set by middleware, such as
+            /// `Claims`, in `RequestContext::extensions`. To change its
+            /// limits, compression or interceptors, build a
+            /// `ConnectRpcService` yourself and pass it to `mount`.
+            #[cfg(feature = "connect")]
+            pub fn connect(&mut self, router: connectrpc::Router) -> &mut Self {
+                let mut paths: Vec<String> = router.methods().map(|m| format!("/{m}")).collect();
+                paths.sort();
+                let service = connectrpc::ConnectRpcService::new(router);
+                for path in paths {
+                    let id = self.add(None, &path, crate::mount::handler(service.clone()));
+                    Route {
+                        parent: &mut *self,
+                        id,
+                    }
+                    .hide_doc();
+                }
+                self
+            }
+
             /// Registers a `GET` handler. `HEAD` requests are served by it too.
             pub fn get<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
             where
