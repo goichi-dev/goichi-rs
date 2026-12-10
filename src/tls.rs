@@ -58,7 +58,7 @@ pub(crate) mod config {
     /// Certificate, key and settings for `App::listen_tls` / `App::serve_tls`.
     ///
     /// Built with safe defaults: TLS 1.3 and 1.2 only (1.0 and 1.1 are
-    /// refused), rustls' default cipher suites with the `ring` provider,
+    /// refused), rustls' default cipher suites with the `aws-lc-rs` provider,
     /// ALPN offering `h2` and `http/1.1`, no client certificates unless
     /// `client_ca_pem` is used, and a 10-second handshake timeout. A key that
     /// is unreadable or does not belong to the certificate is an error here,
@@ -278,7 +278,7 @@ pub(crate) mod config {
         );
     }
 
-    fn provider() -> Arc<CryptoProvider> {
+    pub(crate) fn provider() -> Arc<CryptoProvider> {
         Arc::new(rustls::crypto::aws_lc_rs::default_provider())
     }
 

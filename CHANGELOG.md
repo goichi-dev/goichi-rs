@@ -8,6 +8,15 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **HTTPS upstreams for the HTTP proxy**, behind the new `proxy-tls` feature
+  (`hyper-rustls`, aws-lc-rs). `https://` targets are verified against the
+  system's root certificates by default; `ProxyBuilder::tls_config` takes a
+  `rustls::ClientConfig` for a private CA or client certificates. Health
+  checks and WebSocket passthrough work over TLS too. Without the feature an
+  `https://` target panics at `build` instead of failing every request.
+
 ### Security
 
 - **The HTTP proxy no longer passes on forwarding headers a client made up.**

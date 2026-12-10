@@ -16,6 +16,11 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 
+#[cfg(feature = "proxy-tls")]
+type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
+#[cfg(not(feature = "proxy-tls"))]
+type Connector = HttpConnector;
+
 use balance::Pool;
 pub use balance::{Balance, HealthCheck, Target};
 pub use tcp::{TcpProxy, TcpProxyBuilder};
@@ -58,7 +63,9 @@ const CLIENT_CLAIMS: [&str; 10] = [
 /// (`Forwarded`, `CF-Connecting-IP`, `True-Client-IP`, `X-Forwarded-*`) are
 /// dropped, unless the connection comes from one of `trusted_proxies`.
 ///
-/// Upstreams are reached over plain HTTP (HTTP/1.1). The request body is
+/// Upstreams are reached over HTTP/1.1, and over HTTPS for `https://`
+/// targets with the `proxy-tls` feature, verified against the system's root
+/// certificates unless `tls_config` says otherwise. The request body is
 /// streamed, so only requests without a body are retried on another
 /// target. When no upstream answers, the client gets `502`, or `504` on a
 /// timeout.
@@ -69,7 +76,7 @@ pub struct Proxy {
 
 struct Inner {
     pool: Pool,
-    client: Client<HttpConnector, Body>,
+    client: Client<Connector, Body>,
     strip_prefix: Option<String>,
     add_prefix: Option<String>,
     host: Option<HeaderValue>,
@@ -91,6 +98,8 @@ pub struct ProxyBuilder {
     retries: usize,
     health: Option<HealthCheck>,
     trusted: Vec<Cidr>,
+    #[cfg(feature = "proxy-tls")]
+    tls: Option<rustls::ClientConfig>,
 }
 
 impl Proxy {
@@ -112,6 +121,8 @@ impl Proxy {
             retries: 0,
             health: None,
             trusted: Vec::new(),
+            #[cfg(feature = "proxy-tls")]
+            tls: None,
         }
     }
 
@@ -331,16 +342,39 @@ impl ProxyBuilder {
         self
     }
 
+    /// The TLS settings for `https://` upstreams, such as a `ClientConfig`
+    /// that trusts a private certificate authority. Defaults to the system's
+    /// root certificates with TLS 1.2 and 1.3. Its ALPN list is replaced with
+    /// `http/1.1`.
+    #[cfg(feature = "proxy-tls")]
+    pub fn tls_config(mut self, config: rustls::ClientConfig) -> Self {
+        self.tls = Some(config);
+        self
+    }
+
     /// Finishes the proxy.
     ///
     /// # Panics
     ///
-    /// When no target was given.
+    /// When no target was given, or a target is `https://` and the
+    /// `proxy-tls` feature is off.
     pub fn build(self) -> Proxy {
+        #[cfg(not(feature = "proxy-tls"))]
+        if let Some(t) = self
+            .targets
+            .iter()
+            .find(|t| t.address.starts_with("https://"))
+        {
+            panic!("proxy: {} needs the proxy-tls feature", t.address);
+        }
+        #[cfg(feature = "proxy-tls")]
+        let client = https_client(self.tls);
+        #[cfg(not(feature = "proxy-tls"))]
+        let client = Client::builder(TokioExecutor::new()).build_http();
         Proxy {
             inner: Arc::new(Inner {
                 pool: Pool::new(self.targets, self.balance),
-                client: Client::builder(TokioExecutor::new()).build_http(),
+                client,
                 strip_prefix: self.strip_prefix,
                 add_prefix: self.add_prefix,
                 host: self.host,
@@ -352,6 +386,35 @@ impl ProxyBuilder {
             }),
         }
     }
+}
+
+#[cfg(feature = "proxy-tls")]
+fn https_client(config: Option<rustls::ClientConfig>) -> Client<Connector, Body> {
+    use hyper_rustls::ConfigBuilderExt;
+
+    let mut config = config.unwrap_or_else(|| {
+        let builder = rustls::ClientConfig::builder_with_provider(crate::tls::config::provider())
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .expect("proxy: tls versions");
+        match builder.clone().with_native_roots() {
+            Ok(b) => b.with_no_client_auth(),
+            Err(e) => {
+                eprintln!("goichi: proxy found no system root certificates ({e}); https upstreams will fail");
+                builder
+                    .with_root_certificates(rustls::RootCertStore::empty())
+                    .with_no_client_auth()
+            }
+        }
+    });
+    config.alpn_protocols.clear();
+    let mut http = HttpConnector::new();
+    http.enforce_http(false);
+    let connector = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(config)
+        .https_or_http()
+        .enable_http1()
+        .wrap_connector(http);
+    Client::builder(TokioExecutor::new()).build(connector)
 }
 
 fn connection_tokens(headers: &HeaderMap) -> Vec<HeaderName> {
@@ -467,6 +530,13 @@ mod tests {
         assert_eq!(proxy.rewrite("/other"), "/v1/other");
         let plain = Proxy::builder(["http://u"]).strip_prefix("/api").build();
         assert_eq!(plain.rewrite("/api"), "/");
+    }
+
+    #[cfg(not(feature = "proxy-tls"))]
+    #[test]
+    #[should_panic(expected = "needs the proxy-tls feature")]
+    fn https_targets_need_the_feature() {
+        Proxy::builder(["https://example.com"]).build();
     }
 
     fn spoofed() -> HeaderMap {

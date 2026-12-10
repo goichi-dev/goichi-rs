@@ -26,6 +26,7 @@ httpdate = "1.0.3"
 hyper = { version = "1.13.0", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server", "server-auto", "http1", "http2"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["aws-lc-rs", "http1", "native-tokio", "tls12"], optional = true }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 rumqttd = { version = "0.20.0", default-features = false, optional = true }
 schemars = "1.2.3"
@@ -63,6 +64,7 @@ mcp = ["dep:rmcp"]
 graphql = ["dep:async-graphql"]
 grpc = ["dep:tonic"]
 tls = ["dep:rustls", "dep:tokio-rustls", "tokio/time"]
+proxy-tls = ["proxy", "tls", "dep:hyper-rustls"]
 
 [[test]]
 name = "tls"
@@ -91,6 +93,10 @@ required-features = ["mqtt"]
 [[test]]
 name = "proxy"
 required-features = ["proxy"]
+
+[[test]]
+name = "proxy_tls"
+required-features = ["proxy-tls"]
 
 [[test]]
 name = "mcp"
