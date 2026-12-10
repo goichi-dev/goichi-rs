@@ -46,7 +46,7 @@ already trusts. goichi-rs adds the layer on top.
   robin, random, least-connection or IP-hash balancing, weights, health
   checks, retries and WebSocket passthrough; `TcpProxy` does the same for
   raw TCP (Postgres, MySQL, Redis).
-- MQTT broker (feature `mqtt`): `app.mqtt(Mqtt::new(":1883"))` runs an
+- MQTT broker (feature `mqtt`): `app.mqtt(Mqtt::new(":1883").jwt(jwt))` runs an
   embedded MQTT 3.1.1 broker beside the HTTP server, with topic handlers, a
   `Publisher` for application code and the same `Jwt` checking CONNECT.
 - MCP (feature `mcp`): `app.mcp("/mcp", factory)` serves a Model Context
@@ -567,8 +567,11 @@ app.post("/alerts/:room", move |c: Context| {
 ```
 
 The broker is rumqttd, embedded and listening on its own port. Clients send
-a token the app's `Jwt` accepts as their CONNECT password; without `.jwt`,
-anyone may connect. Handlers receive every message on matching topics, and a
+a token the app's `Jwt` accepts as their CONNECT password. Without `.jwt`
+anyone may connect, so such a broker must listen on a loopback address
+(`127.0.0.1:1883`): `start`, and so `listen`, fails otherwise. Call
+`.allow_anonymous()` to serve other machines without a token, on a network
+you trust. Handlers receive every message on matching topics, and a
 `Publisher` sends from HTTP handlers or anywhere else.
 
 ## MCP

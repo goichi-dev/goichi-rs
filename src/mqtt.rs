@@ -21,12 +21,14 @@ type Handler = Arc<dyn Fn(String, Bytes) -> Pin<Box<dyn Future<Output = ()> + Se
 /// Clients connect to it like any broker. The app takes part through
 /// `subscribe` handlers and a `Publisher`. With `jwt`, a client must send a
 /// valid token as its CONNECT password (the username is ignored), so the
-/// same `Jwt` that guards the HTTP routes guards the broker; without it,
-/// anonymous clients are accepted. Register it with `App::mqtt`, or call
+/// same `Jwt` that guards the HTTP routes guards the broker. Without it any
+/// client may connect, so such a broker listens only on a loopback address
+/// unless `allow_anonymous` is called. Register it with `App::mqtt`, or call
 /// `start` yourself.
 pub struct Mqtt {
     listen: String,
     jwt: Option<Jwt>,
+    allow_anonymous: bool,
     max_connections: usize,
     max_payload: usize,
     subscriptions: Vec<(String, Handler)>,
@@ -61,6 +63,7 @@ impl Mqtt {
                 None => addr.to_owned(),
             },
             jwt: None,
+            allow_anonymous: false,
             max_connections: 5000,
             max_payload: 256 * 1024,
             subscriptions: Vec::new(),
@@ -73,6 +76,14 @@ impl Mqtt {
     /// password.
     pub fn jwt(mut self, jwt: Jwt) -> Self {
         self.jwt = Some(jwt);
+        self
+    }
+
+    /// Lets a broker without `jwt` listen on an address other than loopback,
+    /// so clients on other machines connect without a token. Use it only on a
+    /// network you trust. It has no effect with `jwt`.
+    pub fn allow_anonymous(mut self) -> Self {
+        self.allow_anonymous = true;
         self
     }
 
@@ -109,11 +120,14 @@ impl Mqtt {
 
     /// Starts the broker on its own threads and the handlers on the current
     /// tokio runtime. Returns once the broker is set up; it then runs for
-    /// the life of the process.
+    /// the life of the process. Fails when the listen address does not
+    /// parse, or is not loopback on a broker with neither `jwt` nor
+    /// `allow_anonymous`.
     pub fn start(mut self) -> io::Result<()> {
         let listen: SocketAddr = self.listen.parse().map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "mqtt: invalid listen address")
         })?;
+        check_anonymous(listen, self.jwt.is_some(), self.allow_anonymous)?;
 
         let mut connections = ConnectionSettings {
             connection_timeout_ms: 60_000,
@@ -191,5 +205,48 @@ impl Mqtt {
                 }
             })?;
         Ok(())
+    }
+}
+
+fn check_anonymous(listen: SocketAddr, jwt: bool, allow_anonymous: bool) -> io::Result<()> {
+    if jwt || allow_anonymous || listen.ip().to_canonical().is_loopback() {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "mqtt: a broker without jwt lets anyone connect, so it listens only on loopback: \
+             listen on 127.0.0.1:{}, set jwt, or call allow_anonymous()",
+            listen.port()
+        ),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_anonymous;
+
+    #[test]
+    fn without_jwt_only_loopback_may_listen() {
+        let cases = [
+            ("127.0.0.1:1883", false, false, true),
+            ("127.8.9.10:1883", false, false, true),
+            ("[::1]:1883", false, false, true),
+            ("[::ffff:127.0.0.1]:1883", false, false, true),
+            ("0.0.0.0:1883", false, false, false),
+            ("[::]:1883", false, false, false),
+            ("192.0.2.1:1883", false, false, false),
+            ("[::ffff:192.0.2.1]:1883", false, false, false),
+            ("0.0.0.0:1883", false, true, true),
+            ("0.0.0.0:1883", true, false, true),
+        ];
+        for (addr, jwt, anonymous, ok) in cases {
+            let result = check_anonymous(addr.parse().unwrap(), jwt, anonymous);
+            assert_eq!(
+                result.is_ok(),
+                ok,
+                "{addr} jwt={jwt} allow_anonymous={anonymous}"
+            );
+        }
     }
 }
