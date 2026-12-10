@@ -51,7 +51,7 @@ httpdate = "1.0.3"
 hyper = { version = "1.13.0", features = ["server"] }
 prost = "0.14.6"
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
-rumqttc = { version = "0.25.1", default-features = false }
+rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["io-util", "time", "rt-multi-thread", "macros", "net", "test-util"] }
 tokio-tungstenite = "0.30.0"
@@ -88,6 +88,10 @@ required-features = ["grpc"]
 [[test]]
 name = "mqtt"
 required-features = ["mqtt"]
+
+[[test]]
+name = "mqtt_tls"
+required-features = ["mqtt", "tls"]
 
 [[example]]
 name = "mqtt"

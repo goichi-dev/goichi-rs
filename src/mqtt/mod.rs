@@ -1,32 +1,41 @@
-//! An MQTT broker embedded in the app, built on rumqttd. Enabled by the
+//! An MQTT broker embedded in the app. rumqttd's router handles topics,
+//! sessions and QoS; goichi accepts the connections itself. Enabled by the
 //! `mqtt` feature.
 
-use std::collections::HashMap;
+mod conn;
+
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
-use rumqttd::{Broker, Config, ConnectionSettings, Notification, RouterConfig, ServerSettings};
-use tokio::sync::mpsc;
+use rumqttd::local::{LinkBuilder, LinkRx, LinkTx};
+use rumqttd::{Notification, Router, RouterConfig};
+use tokio::net::TcpListener;
+use tokio::sync::{Semaphore, mpsc};
 
 use crate::middleware::Jwt;
 
 type Handler = Arc<dyn Fn(String, Bytes) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-/// An MQTT broker that runs beside the HTTP server, on its own port. It
-/// speaks MQTT 3.1.1, and MQTT 5 on a second port given to `v5`; clients of
-/// both versions share the same topics.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_INFLIGHT: usize = 100;
+
+/// An MQTT broker that runs beside the HTTP server, on its own port. Every
+/// port speaks both MQTT 3.1.1 and MQTT 5, and clients of both versions
+/// share the same topics.
 ///
 /// Clients connect to it like any broker. The app takes part through
 /// `subscribe` handlers and a `Publisher`. With `jwt`, a client must send a
 /// valid token as its CONNECT password (the username is ignored), so the
 /// same `Jwt` that guards the HTTP routes guards the broker. Without it any
 /// client may connect, so such a broker listens only on a loopback address
-/// unless `allow_anonymous` is called. Register it with `App::mqtt`, or call
-/// `start` yourself.
+/// unless `allow_anonymous` is called. With the `tls` feature, `tls` puts
+/// every port behind TLS. Register it with `App::mqtt`, or call `start`
+/// yourself.
 pub struct Mqtt {
     listen: String,
     listen_v5: Option<String>,
@@ -37,6 +46,8 @@ pub struct Mqtt {
     subscriptions: Vec<(String, Handler)>,
     publish_tx: mpsc::UnboundedSender<(String, Bytes)>,
     publish_rx: Option<mpsc::UnboundedReceiver<(String, Bytes)>>,
+    #[cfg(feature = "tls")]
+    tls: Option<crate::tls::TlsConfig>,
 }
 
 /// Publishes messages into an `Mqtt` broker from application code. Cheap
@@ -54,6 +65,16 @@ impl Publisher {
     }
 }
 
+pub(crate) struct LinkOptions {
+    pub(crate) client_id: String,
+    pub(crate) clean_session: bool,
+    pub(crate) dynamic_filters: bool,
+    pub(crate) topic_alias_max: u16,
+}
+
+pub(crate) type NewLink =
+    Arc<dyn Fn(LinkOptions) -> io::Result<(LinkTx, LinkRx, Notification)> + Send + Sync>;
+
 impl Mqtt {
     /// A broker listening on `addr`, such as `":1883"` or
     /// `"127.0.0.1:1883"`, accepting up to 5000 connections and 256 KiB
@@ -70,12 +91,14 @@ impl Mqtt {
             subscriptions: Vec::new(),
             publish_tx,
             publish_rx: Some(publish_rx),
+            #[cfg(feature = "tls")]
+            tls: None,
         }
     }
 
-    /// Also accepts MQTT 5 clients on `addr`, such as `":1884"`. The same
-    /// `jwt`, limits and handlers apply to them, and messages flow between
-    /// MQTT 3.1.1 and MQTT 5 clients.
+    /// Listens on a second address, such as `":1884"`. It speaks MQTT 3.1.1
+    /// and MQTT 5 like the first one; the name is kept from when MQTT 5 needed
+    /// a port of its own.
     pub fn v5(mut self, addr: &str) -> Self {
         self.listen_v5 = Some(listen_addr(addr));
         self
@@ -96,13 +119,28 @@ impl Mqtt {
         self
     }
 
-    /// The most clients connected at once.
+    /// Serves MQTT over TLS (MQTTS, usually port 8883) on every address of
+    /// this broker, with the certificate, versions, client certificates and
+    /// handshake timeout of `config`. ALPN is not negotiated.
+    #[cfg(feature = "tls")]
+    pub fn tls(mut self, config: crate::tls::TlsConfig) -> Self {
+        self.tls = Some(config);
+        self
+    }
+
+    /// The most clients connected at once, counting connections that have
+    /// not sent CONNECT yet.
+    ///
+    /// # Panics
+    ///
+    /// When `n` is zero.
     pub fn max_connections(mut self, n: usize) -> Self {
+        assert!(n > 0, "Mqtt: max_connections must be greater than zero");
         self.max_connections = n;
         self
     }
 
-    /// The largest message payload, in bytes.
+    /// The largest packet a client may send, in bytes.
     pub fn max_payload(mut self, bytes: usize) -> Self {
         self.max_payload = bytes;
         self
@@ -127,10 +165,11 @@ impl Mqtt {
         }
     }
 
-    /// Starts the broker on its own threads and the handlers on the current
-    /// tokio runtime. Returns once the broker is set up; it then runs for
-    /// the life of the process. Fails when a listen address does not parse,
-    /// or is not loopback on a broker with neither `jwt` nor
+    /// Binds the listen addresses and starts the broker: the router on a
+    /// thread of its own, connections and handlers on the current tokio
+    /// runtime. Returns once it is listening; it then runs for the life of
+    /// the process. Fails when an address does not parse or cannot be
+    /// bound, or is not loopback on a broker with neither `jwt` nor
     /// `allow_anonymous`.
     pub fn start(mut self) -> io::Result<()> {
         let parse = |addr: &str| {
@@ -138,67 +177,58 @@ impl Mqtt {
                 io::Error::new(io::ErrorKind::InvalidInput, "mqtt: invalid listen address")
             })
         };
-        let listen = parse(&self.listen)?;
-        let listen_v5 = self.listen_v5.as_deref().map(parse).transpose()?;
-        for addr in std::iter::once(listen).chain(listen_v5) {
-            check_anonymous(addr, self.jwt.is_some(), self.allow_anonymous)?;
+        let mut addrs = vec![parse(&self.listen)?];
+        if let Some(addr) = &self.listen_v5 {
+            addrs.push(parse(addr)?);
         }
+        for addr in &addrs {
+            check_anonymous(*addr, self.jwt.is_some(), self.allow_anonymous)?;
+        }
+        let listeners = addrs
+            .iter()
+            .map(|addr| {
+                let listener = std::net::TcpListener::bind(addr).map_err(|e| {
+                    io::Error::new(e.kind(), format!("mqtt: listen on {addr}: {e}"))
+                })?;
+                listener.set_nonblocking(true)?;
+                TcpListener::from_std(listener)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
 
-        let mut connections = ConnectionSettings {
-            connection_timeout_ms: 60_000,
-            max_payload_size: self.max_payload,
-            max_inflight_count: 100,
-            auth: None,
-            external_auth: None,
-            dynamic_filters: true,
-        };
-        if let Some(jwt) = self.jwt.take() {
-            connections.set_auth_handler(move |_client, _user, password: String| {
-                let ok = jwt.verify(&password).is_ok();
-                async move { ok }
-            });
-        }
-        let config = Config {
-            router: RouterConfig {
-                max_connections: self.max_connections,
+        let internal_links = self.subscriptions.len() + 2;
+        let router_tx = Router::new(
+            0,
+            RouterConfig {
+                max_connections: self.max_connections + internal_links,
                 max_outgoing_packet_count: 200,
                 max_segment_size: 100 * 1024 * 1024,
                 max_segment_count: 10,
                 ..RouterConfig::default()
             },
-            v5: listen_v5.map(|listen| {
-                HashMap::from([(
-                    "v5".to_owned(),
-                    ServerSettings {
-                        name: "goichi-v5".to_owned(),
-                        listen,
-                        tls: None,
-                        next_connection_delay_ms: 1,
-                        connections: connections.clone(),
-                    },
-                )])
-            }),
-            v4: Some(HashMap::from([(
-                "v4".to_owned(),
-                ServerSettings {
-                    name: "goichi-v4".to_owned(),
-                    listen,
-                    tls: None,
-                    next_connection_delay_ms: 1,
-                    connections,
-                },
-            )])),
-            ..Config::default()
+        )
+        .spawn();
+        let new_link: NewLink = Arc::new(move |o: LinkOptions| {
+            LinkBuilder::new(&o.client_id, router_tx.clone())
+                .clean_session(o.clean_session)
+                .dynamic_filters(o.dynamic_filters)
+                .topic_alias_max(o.topic_alias_max)
+                .build()
+                .map_err(|e| io::Error::other(format!("mqtt: {e}")))
+        });
+        let link = |name: &str| {
+            new_link(LinkOptions {
+                client_id: name.to_owned(),
+                clean_session: true,
+                dynamic_filters: false,
+                topic_alias_max: 0,
+            })
+            .map(|(tx, rx, _)| (tx, rx))
         };
 
-        let mut broker = Broker::new(config);
-        let link_error = |e: rumqttd::local::LinkError| io::Error::other(format!("mqtt: {e}"));
-
-        for (i, (filter, handler)) in self.subscriptions.into_iter().enumerate() {
-            let (mut tx, mut rx) = broker
-                .link(&format!("goichi-sub-{i}"))
-                .map_err(link_error)?;
-            tx.subscribe(filter).map_err(link_error)?;
+        for (i, (filter, handler)) in self.subscriptions.drain(..).enumerate() {
+            let (mut tx, mut rx) = link(&format!("goichi-sub-{i}"))?;
+            tx.subscribe(filter)
+                .map_err(|e| io::Error::other(format!("mqtt: {e}")))?;
             tokio::spawn(async move {
                 let _keep_alive = tx;
                 while let Ok(notification) = rx.next().await {
@@ -210,7 +240,7 @@ impl Mqtt {
             });
         }
 
-        let (mut tx, mut rx) = broker.link("goichi-publisher").map_err(link_error)?;
+        let (mut tx, mut rx) = link("goichi-publisher")?;
         let mut outbox = self
             .publish_rx
             .take()
@@ -224,14 +254,46 @@ impl Mqtt {
         });
         tokio::spawn(async move { while rx.next().await.is_ok() {} });
 
-        std::thread::Builder::new()
-            .name("goichi-mqtt".to_owned())
-            .spawn(move || {
-                if let Err(err) = broker.start() {
-                    eprintln!("goichi: mqtt broker stopped: {err}");
-                }
-            })?;
+        let (will_tx, will_rx) = link("goichi-will")?;
+        let wills = conn::Wills::start(will_tx, will_rx);
+
+        let shared = Arc::new(conn::Shared {
+            new_link,
+            jwt: self.jwt.take(),
+            max_payload: self.max_payload,
+            max_inflight: MAX_INFLIGHT,
+            connect_timeout: CONNECT_TIMEOUT,
+            wills,
+            #[cfg(feature = "tls")]
+            tls: self.tls.take().map(|t| t.mqtt_acceptor()),
+        });
+        let slots = Arc::new(Semaphore::new(self.max_connections));
+        for listener in listeners {
+            tokio::spawn(accept_loop(listener, shared.clone(), slots.clone()));
+        }
         Ok(())
+    }
+}
+
+async fn accept_loop(listener: TcpListener, shared: Arc<conn::Shared>, slots: Arc<Semaphore>) {
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+        };
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
+        let _ = stream.set_nodelay(true);
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let _slot = slot;
+            conn::serve(stream, peer, shared).await;
+        });
     }
 }
 

@@ -8,6 +8,27 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **MQTT over TLS and both protocol versions on one port.** goichi now accepts
+  broker connections itself and hands sessions to rumqttd's router: every port
+  reads the version from CONNECT and speaks MQTT 3.1.1 and MQTT 5, and
+  `Mqtt::tls` (feature `tls`) serves MQTTS with `TlsConfig`. The TLS handshake
+  runs per connection with its timeout, so a silent client cannot hold up
+  others (rumqttd's own TLS runs it inside the accept loop with no timeout,
+  and is not used).
+
+### Changed
+
+- `Mqtt::start` binds its addresses itself and returns the error when one is
+  taken; before, rumqttd bound them on its own thread and only logged it.
+- A client gets 10 seconds (was 60) to send CONNECT, the token is checked
+  before a session is created, and `max_connections` also counts sockets that
+  have not sent CONNECT. `Mqtt::v5(addr)` now adds a second address that
+  speaks both versions.
+- Wills are published by goichi when a client vanishes, after the MQTT 5 will
+  delay; a QoS 2 will is delivered at QoS 1.
+
 ## [0.0.8] - 2026-12-10
 
 ### Added
