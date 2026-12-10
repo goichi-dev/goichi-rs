@@ -88,7 +88,7 @@ Following goichi: MQTT over TLS.
 
 ```toml
 [dependencies]
-goichi = "0.0.7"
+goichi = "0.0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde_json = "1"
 ```
@@ -396,7 +396,7 @@ user information, `\`, `@`, `%` and non-ASCII characters in the authority. Only
 Enable the `tls` feature and serve TLS yourself, no proxy needed:
 
 ```toml
-goichi = { version = "0.0.7", features = ["tls"] }
+goichi = { version = "0.0.8", features = ["tls"] }
 ```
 
 ```rust
@@ -620,7 +620,7 @@ build a `StreamableHttpService` with your `allowed_hosts` and pass it to
 Enable the `grpc` feature and hand `app.grpc` any tonic service:
 
 ```toml
-goichi = { version = "0.0.7", features = ["grpc"] }
+goichi = { version = "0.0.8", features = ["grpc"] }
 tonic = "0.14"
 ```
 
@@ -647,7 +647,7 @@ Enable the `connect` feature and serve a router built with the official
 code with `connectrpc-build`:
 
 ```toml
-goichi = { version = "0.0.7", features = ["connect"] }
+goichi = { version = "0.0.8", features = ["connect"] }
 connectrpc = "0.9"
 ```
 
