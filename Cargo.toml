@@ -1,6 +1,6 @@
 [package]
 name = "goichi"
-version = "0.0.8"
+version = "0.0.9"
 edition = "2024"
 rust-version = "1.89"
 description = "Experimental batteries-included web framework on hyper and tokio, after the Go framework goichi"
