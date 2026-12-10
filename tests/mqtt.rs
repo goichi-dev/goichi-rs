@@ -97,6 +97,38 @@ async fn handlers_and_publisher_talk_to_clients_with_a_valid_token() {
     assert_eq!(handled.as_deref(), Some("sensors/kitchen/temp=21.5"));
 }
 
+#[test]
+fn a_broker_without_jwt_refuses_to_listen_beyond_loopback() {
+    for addr in [":0", "0.0.0.0:0", "[::]:0", "192.0.2.1:0"] {
+        let err = Mqtt::new(addr).start().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{addr}");
+        assert!(
+            err.to_string().contains("allow_anonymous()"),
+            "{addr}: {err}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broker_without_jwt_serves_anonymous_clients_on_loopback() {
+    let port = free_port();
+    Mqtt::new(&format!("127.0.0.1:{port}")).start().unwrap();
+
+    let (_client, mut events) = connect("local", port, None).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match events.poll().await {
+                Ok(Event::Incoming(Packet::ConnAck(ack))) => return Ok(ack.code),
+                Ok(_) => {}
+                Err(err) => return Err(err.to_string()),
+            }
+        }
+    })
+    .await
+    .expect("broker answered");
+    assert_eq!(outcome, Ok(ConnectReturnCode::Success));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rejects_clients_without_a_valid_token() {
     let port = free_port();

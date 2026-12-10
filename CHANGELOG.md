@@ -8,6 +8,19 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- **An `Mqtt` broker without `jwt` listens only on a loopback address.**
+  Without a token check any client may connect, publish to and read every
+  topic, and `Mqtt::new(":1883")` listens on every interface, so such a broker
+  was open to every machine that could reach the port. `start`, and so
+  `App::listen`, now returns an `InvalidInput` error for a broker with no `jwt`
+  on an address other than loopback, unless the new `allow_anonymous` is
+  called. goichi (Go) v0.13.0 made the same change.
+
+  **Upgrading:** a broker that serves other machines without a token needs
+  `.allow_anonymous()`; otherwise listen on `127.0.0.1` or set `.jwt(...)`.
+
 ## [0.0.6] - 2026-12-10
 
 ### Security
