@@ -7,7 +7,7 @@ const SECRET: &str = "change-me-to-32-or-more-random-bytes!";
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let jwt = Jwt::new(SECRET);
-    let broker = Mqtt::new(":1883").jwt(jwt.clone()).subscribe(
+    let broker = Mqtt::new(":1883").v5(":1884").jwt(jwt.clone()).subscribe(
         "sensors/+/temp",
         |topic, payload| async move {
             println!("{topic}: {}", String::from_utf8_lossy(&payload));
