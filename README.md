@@ -48,7 +48,8 @@ already trusts. goichi-rs adds the layer on top.
   feature `proxy-tls`); `TcpProxy` does the same for
   raw TCP (Postgres, MySQL, Redis).
 - MQTT broker (feature `mqtt`): `app.mqtt(Mqtt::new(":1883").jwt(jwt))` runs an
-  embedded MQTT 3.1.1 broker beside the HTTP server, with topic handlers, a
+  embedded MQTT 3.1.1 broker (MQTT 5 on a second port with `.v5`) beside the
+  HTTP server, with topic handlers, a
   `Publisher` for application code and the same `Jwt` checking CONNECT.
 - MCP (feature `mcp`): `app.mcp("/mcp", factory)` serves a Model Context
   Protocol server (rmcp, Streamable HTTP) behind the same middleware.
@@ -81,7 +82,7 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 ## Planned
 
-Following goichi: MQTT 5 and MQTT over TLS.
+Following goichi: MQTT over TLS.
 
 ## Install
 
@@ -555,6 +556,7 @@ use goichi::mqtt::Mqtt;
 
 let jwt = Jwt::new(SECRET);
 let broker = Mqtt::new(":1883")
+    .v5(":1884")                           // MQTT 5 clients, same topics
     .jwt(jwt.clone())                      // token as the CONNECT password
     .subscribe("sensors/+/temp", |topic, payload| async move {
         println!("{topic}: {}", String::from_utf8_lossy(&payload));
@@ -580,6 +582,13 @@ anyone may connect, so such a broker must listen on a loopback address
 `.allow_anonymous()` to serve other machines without a token, on a network
 you trust. Handlers receive every message on matching topics, and a
 `Publisher` sends from HTTP handlers or anywhere else.
+
+`Mqtt::new` serves MQTT 3.1.1. rumqttd serves each protocol version on its own
+port, so `.v5(addr)` adds a port for MQTT 5 clients; both share the same
+topics, `jwt`, limits and handlers, and the loopback rule applies to each
+address. The broker has no TLS of its own yet: put a TLS terminator (nginx
+`stream`, stunnel, a load balancer) in front of it when clients connect over
+networks you do not trust.
 
 ## MCP
 

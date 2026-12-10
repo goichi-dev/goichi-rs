@@ -16,7 +16,9 @@ use crate::middleware::Jwt;
 
 type Handler = Arc<dyn Fn(String, Bytes) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-/// An MQTT 3.1.1 broker that runs beside the HTTP server, on its own port.
+/// An MQTT broker that runs beside the HTTP server, on its own port. It
+/// speaks MQTT 3.1.1, and MQTT 5 on a second port given to `v5`; clients of
+/// both versions share the same topics.
 ///
 /// Clients connect to it like any broker. The app takes part through
 /// `subscribe` handlers and a `Publisher`. With `jwt`, a client must send a
@@ -27,6 +29,7 @@ type Handler = Arc<dyn Fn(String, Bytes) -> Pin<Box<dyn Future<Output = ()> + Se
 /// `start` yourself.
 pub struct Mqtt {
     listen: String,
+    listen_v5: Option<String>,
     jwt: Option<Jwt>,
     allow_anonymous: bool,
     max_connections: usize,
@@ -58,10 +61,8 @@ impl Mqtt {
     pub fn new(addr: &str) -> Self {
         let (publish_tx, publish_rx) = mpsc::unbounded_channel();
         Self {
-            listen: match addr.strip_prefix(':') {
-                Some(port) => format!("0.0.0.0:{port}"),
-                None => addr.to_owned(),
-            },
+            listen: listen_addr(addr),
+            listen_v5: None,
             jwt: None,
             allow_anonymous: false,
             max_connections: 5000,
@@ -70,6 +71,14 @@ impl Mqtt {
             publish_tx,
             publish_rx: Some(publish_rx),
         }
+    }
+
+    /// Also accepts MQTT 5 clients on `addr`, such as `":1884"`. The same
+    /// `jwt`, limits and handlers apply to them, and messages flow between
+    /// MQTT 3.1.1 and MQTT 5 clients.
+    pub fn v5(mut self, addr: &str) -> Self {
+        self.listen_v5 = Some(listen_addr(addr));
+        self
     }
 
     /// Requires every client to send a token `jwt` accepts as its CONNECT
@@ -120,14 +129,20 @@ impl Mqtt {
 
     /// Starts the broker on its own threads and the handlers on the current
     /// tokio runtime. Returns once the broker is set up; it then runs for
-    /// the life of the process. Fails when the listen address does not
-    /// parse, or is not loopback on a broker with neither `jwt` nor
+    /// the life of the process. Fails when a listen address does not parse,
+    /// or is not loopback on a broker with neither `jwt` nor
     /// `allow_anonymous`.
     pub fn start(mut self) -> io::Result<()> {
-        let listen: SocketAddr = self.listen.parse().map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "mqtt: invalid listen address")
-        })?;
-        check_anonymous(listen, self.jwt.is_some(), self.allow_anonymous)?;
+        let parse = |addr: &str| {
+            addr.parse::<SocketAddr>().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "mqtt: invalid listen address")
+            })
+        };
+        let listen = parse(&self.listen)?;
+        let listen_v5 = self.listen_v5.as_deref().map(parse).transpose()?;
+        for addr in std::iter::once(listen).chain(listen_v5) {
+            check_anonymous(addr, self.jwt.is_some(), self.allow_anonymous)?;
+        }
 
         let mut connections = ConnectionSettings {
             connection_timeout_ms: 60_000,
@@ -151,6 +166,18 @@ impl Mqtt {
                 max_segment_count: 10,
                 ..RouterConfig::default()
             },
+            v5: listen_v5.map(|listen| {
+                HashMap::from([(
+                    "v5".to_owned(),
+                    ServerSettings {
+                        name: "goichi-v5".to_owned(),
+                        listen,
+                        tls: None,
+                        next_connection_delay_ms: 1,
+                        connections: connections.clone(),
+                    },
+                )])
+            }),
             v4: Some(HashMap::from([(
                 "v4".to_owned(),
                 ServerSettings {
@@ -205,6 +232,13 @@ impl Mqtt {
                 }
             })?;
         Ok(())
+    }
+}
+
+fn listen_addr(addr: &str) -> String {
+    match addr.strip_prefix(':') {
+        Some(port) => format!("0.0.0.0:{port}"),
+        None => addr.to_owned(),
     }
 }
 

@@ -14,6 +14,10 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `connectrpc::Router` (the official `connectrpc` crate) at its method paths,
   answering Connect, gRPC and gRPC-Web clients behind the app's middleware.
   Handlers read `Claims` from `RequestContext::extensions`.
+- **MQTT 5**: `Mqtt::v5(addr)` accepts MQTT 5 clients on a second port
+  (rumqttd serves one protocol version per port), with the same `jwt`, limits
+  and handlers; messages flow between MQTT 3.1.1 and MQTT 5 clients. Its
+  address follows the same loopback rule for a broker without `jwt`.
 - **HTTPS upstreams for the HTTP proxy**, behind the new `proxy-tls` feature
   (`hyper-rustls`, aws-lc-rs). `https://` targets are verified against the
   system's root certificates by default; `ProxyBuilder::tls_config` takes a
