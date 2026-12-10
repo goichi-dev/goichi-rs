@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-10
+
 ### Security
 
 - **An `Mqtt` broker without `jwt` listens only on a loopback address.**
