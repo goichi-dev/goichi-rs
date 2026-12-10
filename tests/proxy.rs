@@ -86,6 +86,38 @@ async fn forwards_and_balances_round_robin() {
 }
 
 #[tokio::test]
+async fn forwarding_headers_are_believed_only_from_trusted_proxies() {
+    let a = upstream("a").await;
+    let spoof = [
+        ("X-Forwarded-For", "1.1.1.1"),
+        ("X-Forwarded-Host", "evil"),
+        ("X-Forwarded-Proto", "https"),
+    ];
+
+    let open = front(Proxy::builder([url(a)]).strip_prefix("/api").build()).await;
+    let res = send(open, "GET", "/api/x", &spoof).await;
+    assert!(
+        res.body.ends_with("xff=127.0.0.1 xfh=test body="),
+        "{}",
+        res.body
+    );
+
+    let behind = front(
+        Proxy::builder([url(a)])
+            .strip_prefix("/api")
+            .trusted_proxies(["127.0.0.1"])
+            .build(),
+    )
+    .await;
+    let res = send(behind, "GET", "/api/x", &spoof).await;
+    assert!(
+        res.body.ends_with("xff=1.1.1.1, 127.0.0.1 xfh=test body="),
+        "{}",
+        res.body
+    );
+}
+
+#[tokio::test]
 async fn streams_request_bodies() {
     let a = upstream("a").await;
     let addr = front(Proxy::builder([url(a)]).build()).await;

@@ -32,6 +32,7 @@ mod cookie;
 mod docs;
 mod error;
 mod file;
+mod forwarded;
 #[cfg(feature = "graphql")]
 mod graphql;
 pub mod middleware;
