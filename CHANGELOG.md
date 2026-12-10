@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-10
+
 ### Security
 
 - **`serde_json` 1.0.157 or later is required.** Earlier 1.0.15x releases are
