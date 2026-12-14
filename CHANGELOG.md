@@ -20,10 +20,11 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - `pubsub::Hub` delivers messages by topic to subscriptions in this process
   and, through a `pubsub::Broker`, to the other instances of the app. At most
   once; `publish` never waits: a subscriber `buffer` (64) messages behind is
-  ended with `Error::Slow`. Topics up to 256 bytes, messages up to 1 MiB
+  ended with `Error::Slow` before it can see a later message, and dropping
+  the last `Hub` ends every subscription with `Error::Closed`. Topics up to 256 bytes, messages up to 1 MiB
   (also from the broker). The broker is run again after 1 s doubling to 30 s,
   its panics caught and its errors passed to `on_error`. As in goichi (Go)
-  v0.22.
+  v0.22, not released yet.
 - `httpclient::Client` (feature `httpclient`; `https://` with
   `httpclient-tls`) calls other HTTP servers and is safe to point at a URL a
   user supplied: it connects to public addresses only unless `allow_networks`
@@ -36,7 +37,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
   goichi (Go) v0.20.
 - `Context::form`, `form_value` and `form_file` read submitted forms,
   `multipart/form-data` or `application/x-www-form-urlencoded`, from the body
-  only, never the URL. `Context::save_upload` stores an uploaded file under a
+  only, never the URL, and at most 10 000 urlencoded fields or 1000
+  multipart parts (`400 too many form fields`). `Context::save_upload` stores an uploaded file under a
   random name with an extension from its detected type, checked against
   `upload::UploadRules` (`types`, judged from the content; `max_size`,
   10 MiB by default): `413` `upload too large`, `415` `upload type not
@@ -48,19 +50,19 @@ While the version is `0.0.x`, any release may contain breaking changes.
   GitHub, Stripe, Slack and LINE, or one of your own (`WebhookScheme::custom`).
   Constant-time comparison, several secrets for rotation, a header sent twice
   refused, signed timestamps within `tolerance` (five minutes). As in goichi
-  (Go) v0.22.
+  (Go) v0.22, not released yet.
 - `middleware::Idempotency` runs a request with an `Idempotency-Key` once
   and answers a retry with the first answer (`Idempotent-Replayed: true`);
   `409` while the first runs, `422` for the key reused on another request,
-  `503` while the store fails. Keys are scoped to the token's subject, the
+  `503` while the store fails, panics or times out. Keys are scoped to the token's subject, the
   `Authorization` header or the client. Memory store by default, or any
-  `IdempotencyStore`, in goichi (Go)'s format. As in goichi (Go) v0.22.
+  `IdempotencyStore`, in goichi (Go)'s format. As in goichi (Go) v0.22, not released yet.
 - `middleware::Cache` keeps successful answers in memory, or in any
-  `CacheStore` shared by instances (goichi (Go)'s format; a failing store is
-  left alone for a second), and serves them with `X-Cache: HIT`. Requests
+  `CacheStore` shared by instances (goichi (Go)'s format; a store that fails
+  or panics is left alone for a second), and serves them with `X-Cache: HIT`. Requests
   with `Authorization`, a `Cookie`, `Range`, a token `Jwt` checked or the new
   `middleware::Private` marker are never cached. As in goichi (Go) v0.17 and
-  v0.22.
+  v0.22, not released yet.
 - `goichi::session`: server-side sessions with `Sessions` middleware,
   `session::get`, `Session::{get, set, delete, regenerate, destroy}`,
   idle and absolute timeouts, `MemoryStore` and the `Store` trait, in
@@ -74,7 +76,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `%2e%2e` segments or `/api/admin%2Fx` reached the upstream as `/api/admin`
   past a group or middleware guarding `/api/admin` (goichi GHSA-m3r2-7wmp-m6vp
   in Go). The path is now normalized before routing: encoded unreserved
-  characters and `%2F` decoded, dot segments resolved, empty segments dropped.
+  characters and `%2F` decoded, dot segments resolved, empty segments dropped;
+  characters outside ASCII are kept as sent.
 - **One GraphQL request could hold a worker for seconds.** A 4 MB query took
   5.6 s of CPU to parse and validate (goichi GHSA-mq7x-hpf5-vgqr in Go). A
   query of more than 10 000 tokens or 1000 fields is now refused first.
@@ -90,8 +93,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
   budget.
 - `Jwt` marks the responses it let through `Private`.
 - `Context::body` keeps the body once read, so middleware that reads it (as
-  `Webhook` does) leaves it for the handler. `into_request` still fails once
-  the body was read.
+  `Webhook` does) leaves it for the handler, and `app.proxy` forwards it.
+  `into_request`, and so `app.mount`, still fails once the body was read.
 - A parameter can no longer hold `/` sent as `%2F`: it now separates segments,
   as in goichi (Go). `/./` and `//` in a path are removed, so `/files/./a`
   serves `/files/a`.

@@ -56,7 +56,10 @@ already trusts. goichi-rs adds the layer on top.
   their root, open-redirect-proof redirects, server-sent events, and
   `app.test` to run requests through the whole app without a port.
 - Streaming response bodies, and `app.mount(prefix, service)` for any `tower`
-  service behind the same middleware.
+  service behind the same middleware. A mounted service needs the body
+  unread: middleware that reads it (`Webhook`, `Idempotency` with a key,
+  `Cache` for methods other than `GET`) turns its requests into `500`s, while
+  `app.proxy` forwards a body that was read.
 - Outgoing HTTP client (feature `httpclient`, `https://` with
   `httpclient-tls`): `httpclient::Client` is safe to point at a URL a user
   supplied, refusing private, loopback and metadata addresses (SSRF) on every
@@ -535,7 +538,8 @@ app.post("/avatar", |mut c: Context| async move {
 `form`, `form_value` and `form_file` read `multipart/form-data` and
 `application/x-www-form-urlencoded` bodies, never the URL query, so a link
 cannot fill in for a form field. The whole body is read first and is capped by
-`Config::body_limit` (4 MiB by default): raise it for larger uploads.
+`Config::body_limit` (4 MiB by default): raise it for larger uploads. A form of
+more than 10 000 urlencoded fields or 1000 multipart parts is a `400`.
 
 `save_upload` never uses the client's file name. It names the file with 128
 random bits and an extension from the detected type (`.png`, `.jpg`, `.pdf`,

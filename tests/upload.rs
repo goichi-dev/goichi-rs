@@ -367,3 +367,70 @@ async fn body_limit_applies_to_forms() {
     .await;
     assert_eq!(status, 413);
 }
+
+#[tokio::test]
+async fn too_many_fields_are_refused() {
+    let mut app = form_app();
+    let fits = "a=1&".repeat(9_999) + "a=1";
+    let (status, _) = text(
+        &mut app,
+        post(
+            "/form",
+            "application/x-www-form-urlencoded",
+            fits.into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let over = "&".repeat(10_000);
+    let (status, body) = text(
+        &mut app,
+        post(
+            "/form",
+            "application/x-www-form-urlencoded",
+            over.into_bytes(),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(body, r#"{"error":"too many form fields"}"#);
+
+    let parts: Vec<Part> = (0..1_000).map(|_| Part::Value("v", "")).collect();
+    assert_eq!(text(&mut app, multipart_post("/form", &parts)).await.0, 200);
+    let parts: Vec<Part> = (0..1_001).map(|_| Part::Value("v", "")).collect();
+    assert_eq!(text(&mut app, multipart_post("/form", &parts)).await.0, 400);
+}
+
+#[tokio::test]
+async fn an_abandoned_upload_leaves_nothing() {
+    let dir = Dir::new();
+    let target = dir.0.clone();
+    let config = Config {
+        body_limit: 12 << 20,
+        ..Config::default()
+    };
+    let mut app = App::with_config(config);
+    app.post("/upload", move |mut c: Context| {
+        let target = target.clone();
+        async move {
+            let file = c.form_file("file").await?.unwrap();
+            let rules = png_rules();
+            let finished = tokio::select! {
+                biased;
+                _ = c.save_upload(&file, &target, &rules) => true,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(1)) => false,
+            };
+            c.text(finished.to_string())
+        }
+    });
+    let mut big = PNG.to_vec();
+    big.resize(10 << 20, 0);
+    let (status, body) = text(
+        &mut app,
+        multipart_post("/upload", &[Part::File("file", "a.png", &big)]),
+    )
+    .await;
+    assert_eq!((status, body.as_str()), (200, "false"));
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert!(dir.names().is_empty(), "{:?}", dir.names());
+}

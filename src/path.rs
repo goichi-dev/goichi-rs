@@ -53,7 +53,7 @@ fn needs_work(path: &str) -> bool {
 
 fn decode_safe(path: &str) -> String {
     let b = path.as_bytes();
-    let mut out = String::with_capacity(b.len());
+    let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%'
@@ -62,15 +62,15 @@ fn decode_safe(path: &str) -> String {
         {
             let c = h * 16 + l;
             if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_' | b'~' | b'/') {
-                out.push(c as char);
+                out.push(c);
                 i += 3;
                 continue;
             }
         }
-        out.push(b[i] as char);
+        out.push(b[i]);
         i += 1;
     }
-    out
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 fn hex(c: u8) -> Option<u8> {
@@ -111,6 +111,8 @@ mod tests {
             ("/x/%252e%252e/y", "/x/%252e%252e/y"),
             ("/x/%zz/%4", "/x/%zz/%4"),
             ("/caf%C3%A9", "/caf%C3%A9"),
+            ("/café//x/%61", "/café/x/a"),
+            ("/ก/./ข", "/ก/ข"),
             ("*", "*"),
         ] {
             assert_eq!(n(input), want, "{input}");

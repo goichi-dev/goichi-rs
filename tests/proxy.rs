@@ -325,3 +325,30 @@ async fn tcp_proxy_retries_past_a_dead_target() {
         assert_eq!(exchange(addr, "x").await, "live:x");
     }
 }
+
+#[tokio::test]
+async fn forwards_a_body_middleware_already_read() {
+    let a = upstream("a").await;
+    let dead = dead().await;
+    let mut app = App::new();
+    app.wrap(goichi::middleware::Idempotency::new());
+    app.proxy(
+        "/api",
+        Proxy::builder([url(dead), url(a)])
+            .balance(Balance::RoundRobin)
+            .retries(1)
+            .build(),
+    );
+    let addr = start(app).await;
+    for _ in 0..2 {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"POST /api/orders HTTP/1.1\r\nHost: t\r\nConnection: close\r\nIdempotency-Key: k1\r\nContent-Length: 5\r\n\r\nhello")
+            .await
+            .unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).await.unwrap();
+        assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
+        assert!(raw.ends_with("body=hello"), "{raw}");
+    }
+}
