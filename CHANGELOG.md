@@ -8,6 +8,15 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `middleware::Webhook` checks the HMAC-SHA256 signature of a webhook body
+  and answers `401` otherwise, with schemes for Standard Webhooks (default),
+  GitHub, Stripe, Slack and LINE, or one of your own (`WebhookScheme::custom`).
+  Constant-time comparison, several secrets for rotation, a header sent twice
+  refused, signed timestamps within `tolerance` (five minutes). As in goichi
+  (Go) v0.22.
+
 ### Security
 
 - **Path rules in front of the proxy could be passed.** Routing compared the
@@ -26,6 +35,9 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Changed
 
+- `Context::body` keeps the body once read, so middleware that reads it (as
+  `Webhook` does) leaves it for the handler. `into_request` still fails once
+  the body was read.
 - A parameter can no longer hold `/` sent as `%2F`: it now separates segments,
   as in goichi (Go). `/./` and `//` in a path are removed, so `/files/./a`
   serves `/files/a`.
