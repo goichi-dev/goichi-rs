@@ -61,10 +61,7 @@ where
     fn add(&self, key: String, window: Duration) -> BoxFuture<Result<(u64, Duration), BoxError>> {
         let mut conn = self.conn.clone();
         let key = format!("{}{key}", self.prefix);
-        let ms = window
-            .as_nanos()
-            .div_ceil(1_000_000)
-            .clamp(1, u128::from(u64::MAX)) as u64;
+        let ms = crate::millis_up(window);
         Box::pin(async move {
             let out: Vec<i64> = ADD.key(key).arg(ms).invoke_async(&mut conn).await?;
             let [n, left] = out[..] else {

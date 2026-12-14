@@ -97,7 +97,9 @@ where
             match value.as_deref() {
                 None => Ok(Reserved::Held),
                 Some([b'L', ..]) => Ok(Reserved::Busy),
-                Some([b'A', answer @ ..]) => Ok(Reserved::Answer(Bytes::copy_from_slice(answer))),
+                Some([b'A', ..]) => Ok(Reserved::Answer(
+                    Bytes::from(value.unwrap_or_default()).slice(1..),
+                )),
                 Some(_) => Err("goichi-redis: unexpected value in Redis".into()),
             }
         })

@@ -21,19 +21,25 @@
 //! instance can skip its own messages: its subscribers already have them. A
 //! message without `HEADER`, sent by another program, is delivered as it is.
 //!
-//! `run` returns an error when the connection drops or Redis stops answering
-//! its pings, so the hub reports it to `Config::on_error` and subscribes
-//! again.
+//! `run` returns an error when connecting or subscribing takes longer than
+//! five seconds, when the connection drops or when Redis stops answering its
+//! pings, so the hub reports it to `Config::on_error` and subscribes again.
+//! A publish waits at most five seconds for Redis.
+//!
+//! Give each hub a broker of its own: two hubs sharing one broker, or a clone
+//! of it, skip each other's messages as their own. Keep the prefixes of apps
+//! on one Redis apart, neither the start of another (`pubsub:` and
+//! `pubsub:chat:` overlap), and messages on a channel whose name is not UTF-8
+//! are dropped.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
 use goichi::pubsub::Deliver;
 use goichi::{BoxError, BoxFuture};
-use redis::aio::ConnectionManager;
-use tokio::sync::OnceCell;
+use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 
 /// Starts every message a `Broker` publishes.
 pub const HEADER: &[u8] = b"\x00goichi\x01";
@@ -43,7 +49,7 @@ const PING_EVERY: Duration = Duration::from_secs(5);
 
 /// A `goichi::pubsub::Broker` on a Redis server. In a cluster, give it a
 /// client of any one node: Redis passes a `PUBLISH` to the subscribers of
-/// every node.
+/// every node. Messages stop while that node is down.
 #[derive(Clone)]
 pub struct Broker {
     inner: Arc<Inner>,
@@ -53,7 +59,7 @@ struct Inner {
     client: redis::Client,
     prefix: String,
     id: [u8; ID_SIZE],
-    publisher: OnceCell<ConnectionManager>,
+    publisher: OnceLock<ConnectionManager>,
 }
 
 impl std::fmt::Debug for Broker {
@@ -68,6 +74,10 @@ impl Broker {
     /// A broker on `client` with the channel prefix `pubsub:`. It connects
     /// on first use: publishing through a connection that reconnects by
     /// itself, subscribing through one of its own.
+    ///
+    /// # Panics
+    ///
+    /// When the system has no source of random numbers for the broker's id.
     pub fn new(client: redis::Client) -> Self {
         Self::build(client, "pubsub:".to_owned())
     }
@@ -86,7 +96,7 @@ impl Broker {
                 client,
                 prefix,
                 id,
-                publisher: OnceCell::new(),
+                publisher: OnceLock::new(),
             }),
         }
     }
@@ -123,28 +133,45 @@ impl goichi::pubsub::Broker for Broker {
         let inner = self.inner.clone();
         let channel = format!("{}{topic}", inner.prefix);
         Box::pin(async move {
-            let conn = inner
-                .publisher
-                .get_or_try_init(|| ConnectionManager::new(inner.client.clone()))
-                .await?;
+            let mut conn = match inner.publisher.get() {
+                Some(conn) => conn.clone(),
+                None => {
+                    let conn = ConnectionManager::new_lazy_with_config(
+                        inner.client.clone(),
+                        ConnectionManagerConfig::new(),
+                    )?;
+                    inner.publisher.get_or_init(|| conn).clone()
+                }
+            };
             let mut msg = Vec::with_capacity(HEADER.len() + ID_SIZE + data.len());
             msg.extend_from_slice(HEADER);
             msg.extend_from_slice(&inner.id);
             msg.extend_from_slice(&data);
-            redis::cmd("PUBLISH")
-                .arg(channel)
-                .arg(msg)
-                .query_async::<()>(&mut conn.clone())
-                .await?;
-            Ok(())
+            let mut cmd = redis::cmd("PUBLISH");
+            cmd.arg(channel).arg(msg);
+            let publish = cmd.query_async::<()>(&mut conn);
+            match tokio::time::timeout(PING_EVERY, publish).await {
+                Ok(done) => Ok(done?),
+                Err(_) => Err("goichi-redis: Redis did not take the message in time".into()),
+            }
         })
     }
 
     fn run(&self, deliver: Deliver) -> BoxFuture<Result<(), BoxError>> {
         let inner = self.inner.clone();
         Box::pin(async move {
-            let (mut sink, mut stream) = inner.client.get_async_pubsub().await?.split();
-            sink.psubscribe(format!("{}*", glob(&inner.prefix))).await?;
+            let pattern = format!("{}*", glob(&inner.prefix));
+            let subscribe = async {
+                let (mut sink, stream) = inner.client.get_async_pubsub().await?.split();
+                sink.psubscribe(pattern).await?;
+                Ok::<_, redis::RedisError>((sink, stream))
+            };
+            let (mut sink, mut stream) = match tokio::time::timeout(PING_EVERY, subscribe).await {
+                Ok(subscribed) => subscribed?,
+                Err(_) => {
+                    return Err("goichi-redis: Redis did not take the subscription in time".into());
+                }
+            };
             loop {
                 match tokio::time::timeout(PING_EVERY, stream.next()).await {
                     Ok(Some(msg)) => inner.handle(&msg, &deliver),

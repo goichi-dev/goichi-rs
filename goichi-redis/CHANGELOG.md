@@ -1,10 +1,12 @@
 # Changelog
 
 Changes to the `goichi-redis` crate. It is versioned on its own; goichi's own
-changes are in [../CHANGELOG.md](../CHANGELOG.md). The format follows
+changes are in [its changelog](https://github.com/goichi-dev/goichi-rs/blob/master/CHANGELOG.md). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [0.0.1] - 2026-12-14
 
 ### Added
 
@@ -18,5 +20,6 @@ changes are in [../CHANGELOG.md](../CHANGELOG.md). The format follows
   `MultiplexedConnection` or a cluster connection) and a `prefix`.
 - `pubsub::Broker` skips its own messages, delivers messages without its
   header as they are, matches its prefix literally and ends `run` with an
-  error when the connection drops or a ping goes unanswered, so the hub
-  subscribes again.
+  error when connecting or subscribing takes over five seconds, the
+  connection drops or a ping goes unanswered, so the hub subscribes again.
+  A publish waits at most five seconds.

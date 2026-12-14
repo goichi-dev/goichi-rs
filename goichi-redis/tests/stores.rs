@@ -10,13 +10,19 @@ use goichi::middleware::{Cache, Idempotency, IdempotencyStore, RateLimit, Reserv
 use goichi::session::{self, Sessions, Store as _};
 use goichi::{App, Context, StatusCode};
 
+const SLOW_NETWORK: Duration = Duration::from_secs(2);
+
 #[tokio::test]
 async fn instances_share_one_rate_limit() {
     let Some(r) = redis().await else { return };
     let store = goichi_redis::ratelimit::Store::new(r.conn.clone()).prefix(&r.prefix);
     let app = || {
         let mut app = App::new();
-        app.wrap(RateLimit::new(2, Duration::from_secs(60)).store("api", store.clone()));
+        app.wrap(
+            RateLimit::new(2, Duration::from_secs(60))
+                .store("api", store.clone())
+                .store_timeout(SLOW_NETWORK),
+        );
         app.get("/", |c: Context| async move { c.text("ok") });
         app
     };
@@ -42,7 +48,11 @@ async fn a_window_ends_by_itself() {
     let Some(r) = redis().await else { return };
     let store = goichi_redis::ratelimit::Store::new(r.conn.clone()).prefix(&r.prefix);
     let mut app = App::new();
-    app.wrap(RateLimit::new(1, Duration::from_millis(400)).store("short", store));
+    app.wrap(
+        RateLimit::new(1, Duration::from_millis(400))
+            .store("short", store)
+            .store_timeout(SLOW_NETWORK),
+    );
     app.get("/", |c: Context| async move { c.text("ok") });
     assert_eq!(send(&mut app, "GET", "/", &[], "").await.status(), 200);
     assert_eq!(send(&mut app, "GET", "/", &[], "").await.status(), 429);
@@ -129,7 +139,8 @@ async fn instances_share_cached_answers() {
         .wrap(
             Cache::new()
                 .ttl(Duration::from_secs(5))
-                .store(store.clone()),
+                .store(store.clone())
+                .store_timeout(SLOW_NETWORK),
         );
         app
     };
@@ -165,7 +176,11 @@ async fn instances_share_idempotency_keys() {
             let n = runs.fetch_add(1, Ordering::SeqCst) + 1;
             async move { c.status(StatusCode::CREATED).text(format!("order {n}")) }
         })
-        .wrap(Idempotency::new().store(store.clone()));
+        .wrap(
+            Idempotency::new()
+                .store(store.clone())
+                .store_timeout(SLOW_NETWORK),
+        );
         app
     };
     let (mut a, mut b) = (app(), app());
