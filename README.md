@@ -54,6 +54,10 @@ already trusts. goichi-rs adds the layer on top.
   `app.test` to run requests through the whole app without a port.
 - Streaming response bodies, and `app.mount(prefix, service)` for any `tower`
   service behind the same middleware.
+- Outgoing HTTP client (feature `httpclient`, `https://` with
+  `httpclient-tls`): `httpclient::Client` is safe to point at a URL a user
+  supplied, refusing private, loopback and metadata addresses (SSRF) on every
+  address a name resolves to, with limits on time, answer size and redirects.
 - Reverse proxy (feature `proxy`): `app.proxy("/api", proxy)` with round
   robin, random, least-connection or IP-hash balancing, weights, health
   checks, retries and WebSocket passthrough (`https://` upstreams with
@@ -94,8 +98,8 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 ## Planned
 
-Catching up with goichi (Go) v0.17–v0.22, one at a time: an outgoing HTTP
-client that refuses private addresses, pub/sub and Redis-backed rate limits.
+Catching up with goichi (Go) v0.17–v0.22, one at a time: pub/sub and
+Redis-backed rate limits.
 
 ## Install
 
@@ -670,6 +674,54 @@ opens the GraphiQL explorer. A query of more than 10 000 tokens or 1000
 fields is refused before it is parsed or validated, so a large query cannot
 hold a worker for seconds; set depth and complexity limits on the schema
 (`limit_depth`, `limit_complexity`). See [`examples/graphql.rs`](examples/graphql.rs).
+
+## HTTP client
+
+```toml
+goichi = { version = "0.0.9", features = ["httpclient-tls"] }   # or "httpclient" for http:// only
+```
+
+```rust
+use goichi::httpclient::{Client, Config, Request};
+
+let client = Client::new(Config {
+    allow_networks: vec!["10.1.0.0/16".into()],   // your own services, besides the Internet
+    max_redirects: 3,
+    ..Config::default()
+});
+
+let res = client.get("https://api.example.com/users/1").await?;
+let user: User = res.json()?;
+
+let res = client
+    .send(Request::post(url).header("Authorization", "Bearer t").json(&order)?)
+    .await?;
+if !res.ok() { /* any status is an answer, not an error */ }
+```
+
+Unless told otherwise the client connects to public addresses only, which is
+what stops server-side request forgery: private, loopback, link-local, CGNAT
+and other reserved ranges, IPv6 outside `2000::/3`, cloud metadata addresses
+(`169.254.169.254`, Azure's `168.63.129.16`) and IPv4 hidden in IPv4-mapped or
+NAT64 IPv6 addresses are refused, whatever name led to them. The check runs on
+every address a name resolves to, right before connecting to it, so DNS
+rebinding gains nothing. `allow_networks` adds your own networks and
+`allow_hosts` (`"api.example.com"`, `"*.example.com"`) narrows the names.
+
+Each request is limited: 30 s in all, redirects and reading the answer
+included (`timeout`), a 10 MiB answer (`max_response_size`, also enforced
+on answers with no `Content-Length`), 512 requests in flight per host
+(`max_conns_per_host`), and no redirects unless `max_redirects` is set. A
+redirect from `https` to `http` is refused, and on the way to another origin
+only `Accept`, `Accept-Language` and `User-Agent` are kept, so tokens stay
+with the server they are for. URLs with a user name or password, a non-ASCII
+host (write it in its `xn--` form) or a `CONNECT` method are refused, and so
+are `Host`, `Content-Length` and the headers that steer the connection.
+Errors name the method and the host but never the path or query, which may
+hold secrets; `err.kind()` tells `Forbidden`, `TooLarge`, `Redirect`,
+`Timeout`, `Connection` and `Invalid` apart. HTTPS uses the system's root
+certificates, TLS 1.2 and later, or your own `rustls::ClientConfig` (`tls`);
+`http2: true` speaks HTTP/2 to servers that offer it.
 
 ## Reverse proxy
 
