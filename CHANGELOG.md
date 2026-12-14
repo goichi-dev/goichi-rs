@@ -10,6 +10,13 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- `pubsub::Hub` delivers messages by topic to subscriptions in this process
+  and, through a `pubsub::Broker`, to the other instances of the app. At most
+  once; `publish` never waits: a subscriber `buffer` (64) messages behind is
+  ended with `Error::Slow`. Topics up to 256 bytes, messages up to 1 MiB
+  (also from the broker). The broker is run again after 1 s doubling to 30 s,
+  its panics caught and its errors passed to `on_error`. As in goichi (Go)
+  v0.22.
 - `httpclient::Client` (feature `httpclient`; `https://` with
   `httpclient-tls`) calls other HTTP servers and is safe to point at a URL a
   user supplied: it connects to public addresses only unless `allow_networks`

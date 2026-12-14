@@ -46,6 +46,9 @@ already trusts. goichi-rs adds the layer on top.
   `Cache` (never answers of one user; memory or a shared store).
 - Server-side sessions (`goichi::session`) in a cookie with a 256-bit ID the
   server makes, never one a client plants.
+- Pub/sub (`goichi::pubsub`): a `Hub` delivers messages by topic to
+  WebSocket and SSE handlers, across instances with a `Broker`; a slow
+  subscriber is ended, never allowed to hold up the others.
 - Forms and file uploads (`goichi::upload`): `form_value` never reads the URL,
   and `save_upload` stores a file under a random name after checking its
   type from the content, never from the name the client sent.
@@ -98,8 +101,9 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 ## Planned
 
-Catching up with goichi (Go) v0.17–v0.22, one at a time: pub/sub and
-Redis-backed rate limits.
+Catching up with goichi (Go) v0.17–v0.22: Redis-backed rate limits, then
+ready-made Redis stores for sessions, the cache and Idempotency-Key and a
+Redis pub/sub broker (today: implement their traits).
 
 ## Install
 
@@ -599,6 +603,37 @@ tokio::try_join!(
 Building the `tls` feature compiles `aws-lc-sys`, which needs a C compiler (on
 Windows with the GNU toolchain, a working MinGW `gcc` on `PATH`). See
 [`examples/tls.rs`](examples/tls.rs).
+
+## Pub/sub
+
+```rust
+use goichi::pubsub::{Config, Hub};
+
+let hub = Hub::new(Config::default());     // or Config { broker: Some(..), .. }
+
+// in a WebSocket or SSE handler
+let mut sub = hub.subscribe(["room:kitchen"])?;
+while let Some(m) = sub.recv().await {
+    // m.topic, m.data
+}
+
+// anywhere
+hub.publish("room:kitchen", "dinner is ready").await?;
+```
+
+Delivery is at most once. `publish` never waits for a subscriber: one that
+falls `buffer` (64) messages behind is ended with `Error::Slow`, so it cannot
+hold up the others and never misses a message without knowing (`err()` after
+`recv` returns `None`). Messages are shared, not copied, between subscribers.
+Topics are at most 256 bytes and messages 1 MiB (`max_topic_length`,
+`max_message_size`). Dropping a `Subscription` ends it; `hub.close()` ends
+them all.
+
+A `Broker` carries messages to the other instances of the app: implement
+`publish` and `run`, which passes every message from elsewhere to `Deliver`
+and returns when it loses its connection; the hub calls it again after 1 s,
+doubling up to 30 s, reports its errors to `on_error` and catches its panics.
+Messages from other instances are lost while the broker is disconnected.
 
 ## Server-sent events
 
