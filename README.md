@@ -102,11 +102,12 @@ ahead on three path parameters and on a JSON request body, and about 4% behind
 on a bare static route, while setting security headers on every response that
 axum does not. It spent 7–17% less server CPU per request than goichi.
 
-## Planned
+## Redis
 
-Ready-made Redis implementations of the traits goichi (Go) ships as modules:
+The crate [`goichi-redis`](goichi-redis) implements the store traits on Redis:
 the rate-limit, session, cache and Idempotency-Key stores and the pub/sub
-broker. Until then, implement the traits.
+broker, with the keys and messages of goichi (Go)'s Redis modules, so Go and
+Rust apps can share one Redis.
 
 ## Install
 

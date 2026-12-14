@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "goichi-redis"]
+
 [package]
 name = "goichi"
 version = "0.0.10"
@@ -9,7 +12,7 @@ repository = "https://github.com/goichi-dev/goichi-rs"
 readme = "README.md"
 keywords = ["web", "framework", "http", "hyper", "api"]
 categories = ["web-programming::http-server", "network-programming"]
-exclude = [".github/", ".claude/"]
+exclude = [".github/", ".claude/", "goichi-redis/"]
 
 [dependencies]
 async-graphql = { version = "7.2.1", default-features = false, optional = true, features = ["graphiql"] }
