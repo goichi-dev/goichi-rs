@@ -44,6 +44,7 @@ pub mod mqtt;
 mod path;
 #[cfg(feature = "proxy")]
 pub mod proxy;
+pub mod pubsub;
 mod redirect;
 mod route;
 mod router;
