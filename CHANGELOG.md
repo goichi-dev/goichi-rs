@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.10] - 2026-12-14
+
 ### Added
 
 - `RateLimit::store(name, store)` counts for every instance together in
