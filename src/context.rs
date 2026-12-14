@@ -21,6 +21,7 @@ const TEXT: &str = "text/plain; charset=utf-8";
 pub struct Context {
     parts: Parts,
     body: Option<Incoming>,
+    read: Option<Bytes>,
     params: Params,
     route: Option<Arc<RouteInfo>>,
     body_limit: usize,
@@ -41,6 +42,7 @@ impl Context {
         Self {
             parts,
             body: Some(body),
+            read: None,
             params,
             route,
             body_limit,
@@ -64,7 +66,8 @@ impl Context {
 
     /// Turns the context back into the request it came from, for handing
     /// to another service. Values set with `set` are in its extensions.
-    /// Fails when the body has already been read.
+    /// Fails when the body has already been read, also by middleware such as
+    /// `Webhook`.
     pub fn into_request(self) -> Result<Request<Incoming>> {
         let body = self
             .body
@@ -153,10 +156,14 @@ impl Context {
             .map(|(_, v)| v.clone())
     }
 
-    /// Reads the whole request body. The body can be read only once; it is
-    /// capped at the configured body limit and must arrive within the
-    /// configured read timeout, or the request fails with `408`.
+    /// Reads the whole request body. It is capped at the configured body
+    /// limit and must arrive within the configured read timeout, or the
+    /// request fails with `408`. Once read it is kept, so middleware and the
+    /// handler after it get the same bytes.
     pub async fn body(&mut self) -> Result<Bytes> {
+        if let Some(read) = &self.read {
+            return Ok(read.clone());
+        }
         let body = self
             .body
             .take()
@@ -169,7 +176,11 @@ impl Context {
             return Err(Error::new(StatusCode::REQUEST_TIMEOUT, "request timeout"));
         };
         match result {
-            Ok(collected) => Ok(collected.to_bytes()),
+            Ok(collected) => {
+                let bytes = collected.to_bytes();
+                self.read = Some(bytes.clone());
+                Ok(bytes)
+            }
             Err(err) if err.is::<http_body_util::LengthLimitError>() => Err(Error::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "request body too large",

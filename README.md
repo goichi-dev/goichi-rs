@@ -39,8 +39,9 @@ already trusts. goichi-rs adds the layer on top.
   exempt), `Cors` (no origin allowed until listed; preflight answered before
   auth), `RequestId`, `Logger`, `RateLimit` (per client address, spoofed
   forwarding headers ignored, bounded memory), `Timeout` (streams keep
-  flowing past the deadline) and `Compress` (gzip/deflate, files streamed
-  through the encoder, never SSE or other streams).
+  flowing past the deadline), `Compress` (gzip/deflate, files streamed
+  through the encoder, never SSE or other streams) and `Webhook` (HMAC
+  signatures of Standard Webhooks, GitHub, Stripe, Slack and LINE).
 - Cookies with safe defaults, file serving and downloads that cannot leave
   their root, open-redirect-proof redirects, server-sent events, and
   `app.test` to run requests through the whole app without a port.
@@ -86,7 +87,9 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 ## Planned
 
-Nothing outstanding from goichi.
+Catching up with goichi (Go) v0.17–v0.22, one at a time: sessions, file
+uploads, an outgoing HTTP client that refuses private addresses, a response
+cache, Idempotency-Key, pub/sub and Redis-backed rate limits.
 
 ## Install
 
@@ -282,6 +285,26 @@ retry-after: 1
   `Vary: Accept-Encoding`. Do not compress responses that mix a secret (CSRF
   token, session data) with text an attacker controls: the compressed size
   can leak the secret (BREACH).
+
+### Webhook signatures
+
+```rust
+use goichi::middleware::{Webhook, WebhookScheme};
+
+app.post("/hooks/line", on_line)
+    .wrap(Webhook::new([std::env::var("LINE_CHANNEL_SECRET")?]).scheme(WebhookScheme::line()));
+```
+
+`Webhook` accepts a request only when its body is signed with one of the
+secrets and answers everything else with `401`. Schemes: `standard()`
+(Standard Webhooks, used by Svix and others; the default, `whsec_` secrets
+decoded), `github()`, `stripe()`, `slack()`, `line()`, or `custom(..)` for
+any other sender. Signatures are compared in constant time, a request signed
+with any listed secret passes so a secret can be rotated, and a signature or
+timestamp header sent twice is refused. Signed timestamps must be within five
+minutes either way (`tolerance`). GitHub and LINE sign no timestamp, so a
+captured request can be sent again: drop repeats by their delivery or event
+ID. The handler reads the same body with `c.body()`.
 
 ## WebSocket
 

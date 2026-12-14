@@ -9,6 +9,7 @@ mod logger;
 mod ratelimit;
 mod request_id;
 mod timeout;
+mod webhook;
 
 pub use compress::Compress;
 pub use cors::Cors;
@@ -17,3 +18,4 @@ pub use logger::Logger;
 pub use ratelimit::RateLimit;
 pub use request_id::{RequestId, RequestIdValue};
 pub use timeout::Timeout;
+pub use webhook::{Webhook, WebhookScheme};
