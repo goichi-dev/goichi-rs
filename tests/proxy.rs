@@ -193,6 +193,77 @@ async fn passes_websockets_through() {
     assert_eq!(reply.into_text().unwrap(), "upstream: hi");
 }
 
+#[tokio::test]
+async fn a_path_rule_in_front_sees_the_path_the_upstream_gets() {
+    let a = upstream("a").await;
+    let mut app = App::new();
+    app.group("/api/admin")
+        .wrap(|_: Context, _: goichi::Next| async move {
+            Err::<goichi::Response, _>(goichi::Error::new(
+                hyper::StatusCode::FORBIDDEN,
+                "admins only",
+            ))
+        })
+        .any("/*rest", |c: Context| async move { c.text("admin") });
+    app.proxy("/api", Proxy::builder([url(a)]).build());
+    let addr = start(app).await;
+
+    for path in [
+        "/api/admin/users",
+        "/api/%61dmin/users",
+        "/api/x/../admin/users",
+        "/api/x/%2e%2e/admin/users",
+        "/api/%2E%2E/api/admin/users",
+        "/api%2fadmin/users",
+        "/api/admin%2Fusers",
+        "/api//admin/users",
+        "/api/./admin/users",
+    ] {
+        let reply = send(addr, "GET", path, &[]).await;
+        assert_eq!(
+            reply.status, 403,
+            "{path} reached the upstream: {}",
+            reply.body
+        );
+    }
+    let reply = send(addr, "GET", "/api/x/../public/%7euser/a%20b?q=1", &[]).await;
+    assert!(
+        reply.body.starts_with("a GET /api/public/~user/a%20b q=1"),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn a_refused_upgrade_leaves_no_tunnel_to_the_upstream() {
+    let mut up = App::new();
+    up.any("/*path", |c: Context| async move {
+        c.status(hyper::StatusCode::FORBIDDEN)
+            .body("text/plain", format!("upstream saw {}", c.path()))
+    });
+    let up = start(up).await;
+    let mut app = App::new();
+    app.proxy("/api", Proxy::builder([url(up)]).build());
+    let addr = start(app).await;
+
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(
+            b"GET /api/socket HTTP/1.1\r\nHost: t\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n\
+              GET /secret HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut raw = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut raw)).await;
+    assert!(raw.contains("upstream saw /api/socket"), "{raw}");
+    assert!(
+        !raw.contains("upstream saw /secret"),
+        "a request after the refused upgrade reached the upstream: {raw}"
+    );
+}
+
 async fn tcp_upstream(name: &'static str) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

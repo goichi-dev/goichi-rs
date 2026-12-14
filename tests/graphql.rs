@@ -129,3 +129,38 @@ async fn needs_token_and_json_but_the_explorer_is_open() {
     assert_eq!(page.status, 200);
     assert!(page.body.to_lowercase().contains("graphiql"));
 }
+
+#[tokio::test]
+async fn refuses_a_query_with_too_many_fields_before_running_it() {
+    let addr = app().await;
+    let bearer = format!("Bearer {}", token());
+    let headers = [
+        ("content-type", "application/json"),
+        ("authorization", bearer.as_str()),
+    ];
+    let fields =
+        |n: usize| json!({ "query": format!("{{ {} }}", vec!["me"; n].join(" ")) }).to_string();
+
+    let (status, body) = post(addr, &fields(1000), &headers).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["data"]["me"],
+        "ichi"
+    );
+
+    let (status, body) = post(addr, &fields(1001), &headers).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["errors"][0]["message"],
+        "query has 1001 fields, the limit is 1000"
+    );
+
+    let start = std::time::Instant::now();
+    let (_, body) = post(addr, &fields(1_200_000), &headers).await;
+    assert!(body.contains("more than 10000 tokens"), "{body}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "a 3 MB query took {:?}",
+        start.elapsed()
+    );
+}

@@ -1,0 +1,119 @@
+use hyper::Uri;
+use hyper::http::uri::PathAndQuery;
+
+/// Returns the request target with its path normalized, or `None` when it is
+/// already normal: percent-encoded unreserved characters and `/` decoded, `.`
+/// and `..` segments resolved, empty segments dropped. Routing, middleware and
+/// a proxied upstream then all see one path, so `/api/%61dmin` or
+/// `/api/x/../admin` cannot pass a check made for `/api/admin`.
+pub(crate) fn normalize(uri: &Uri) -> Option<Uri> {
+    let path = uri.path();
+    if !needs_work(path) {
+        return None;
+    }
+    let decoded = decode_safe(path);
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in decoded.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            s => segments.push(s),
+        }
+    }
+    let mut out = String::with_capacity(decoded.len());
+    for s in &segments {
+        out.push('/');
+        out.push_str(s);
+    }
+    let last = decoded.rsplit('/').next().unwrap_or_default();
+    if out.is_empty() || decoded.ends_with('/') || last == "." || last == ".." {
+        out.push('/');
+    }
+    if let Some(query) = uri.query() {
+        out.push('?');
+        out.push_str(query);
+    }
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = Some(PathAndQuery::from_maybe_shared(out).ok()?);
+    Uri::from_parts(parts).ok()
+}
+
+fn needs_work(path: &str) -> bool {
+    let b = path.as_bytes();
+    if b.first() != Some(&b'/') {
+        return false;
+    }
+    if b.contains(&b'%') {
+        return true;
+    }
+    b.windows(2).any(|w| w == b"//") || path.split('/').skip(1).any(|s| s == "." || s == "..")
+}
+
+fn decode_safe(path: &str) -> String {
+    let b = path.as_bytes();
+    let mut out = String::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            let c = h * 16 + l;
+            if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_' | b'~' | b'/') {
+                out.push(c as char);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i] as char);
+        i += 1;
+    }
+    out
+}
+
+fn hex(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(target: &str) -> String {
+        let uri: Uri = target.parse().unwrap();
+        normalize(&uri).map_or_else(|| target.to_owned(), |u| u.to_string())
+    }
+
+    #[test]
+    fn normalizes_like_the_upstream_reads_it() {
+        for (input, want) in [
+            ("/api/admin", "/api/admin"),
+            ("/api/%61dmin/x", "/api/admin/x"),
+            ("/api/x/../admin/x?q=1", "/api/admin/x?q=1"),
+            ("/api/%2e%2e/api/admin/x", "/api/admin/x"),
+            ("/api/x/%2E%2E/admin/x", "/api/admin/x"),
+            ("/api%2fadmin/x", "/api/admin/x"),
+            ("/api/admin%2Fx", "/api/admin/x"),
+            ("/api//admin/x", "/api/admin/x"),
+            ("/api/./admin/", "/api/admin/"),
+            ("/../../etc/passwd", "/etc/passwd"),
+            ("/a/..", "/"),
+            ("/a/b/.", "/a/b/"),
+            ("/%2e%2e", "/"),
+            ("/files/a%20b%3Fc%23d%25", "/files/a%20b%3Fc%23d%25"),
+            ("/x/%252e%252e/y", "/x/%252e%252e/y"),
+            ("/x/%zz/%4", "/x/%zz/%4"),
+            ("/caf%C3%A9", "/caf%C3%A9"),
+            ("*", "*"),
+        ] {
+            assert_eq!(n(input), want, "{input}");
+        }
+    }
+}

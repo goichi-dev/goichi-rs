@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::FutureExt;
 use rumqttd::local::{LinkBuilder, LinkRx, LinkTx};
 use rumqttd::{Notification, Router, RouterConfig};
 use tokio::net::TcpListener;
@@ -147,7 +148,8 @@ impl Mqtt {
     }
 
     /// Calls `handler` with the topic and payload of every message published
-    /// on topics matching `filter`, which may use `+` and `#` wildcards.
+    /// on topics matching `filter`, which may use `+` and `#` wildcards. A panic
+    /// in `handler` is logged and the next message is handled as usual.
     pub fn subscribe<F, Fut>(mut self, filter: impl Into<String>, handler: F) -> Self
     where
         F: Fn(String, Bytes) -> Fut + Send + Sync + 'static,
@@ -234,7 +236,16 @@ impl Mqtt {
                 while let Ok(notification) = rx.next().await {
                     if let Some(Notification::Forward(forward)) = notification {
                         let topic = String::from_utf8_lossy(&forward.publish.topic).into_owned();
-                        handler(topic, forward.publish.payload).await;
+                        let call = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            handler(topic, forward.publish.payload)
+                        }));
+                        let outcome = match call {
+                            Ok(future) => std::panic::AssertUnwindSafe(future).catch_unwind().await,
+                            Err(panic) => Err(panic),
+                        };
+                        if outcome.is_err() {
+                            eprintln!("goichi: mqtt handler panicked");
+                        }
                     }
                 }
             });

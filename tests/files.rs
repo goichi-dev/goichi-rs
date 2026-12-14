@@ -242,7 +242,6 @@ async fn traversal_and_special_names_all_get_the_same_404() {
         "/files/nul.txt",
         "/files/sub/aux",
         "/files/COM1.log",
-        "/files/./hello.txt",
         "/embedded/missing.html",
         "/embedded/../index.html",
         "/embedded/%2e%2e%2findex.html",
@@ -254,6 +253,8 @@ async fn traversal_and_special_names_all_get_the_same_404() {
         assert!(header(&res, "content-disposition").is_none(), "{path}");
         assert!(header(&res, "last-modified").is_none(), "{path}");
     }
+    let res = get(&mut app, "/files/./hello.txt", &[]).await;
+    assert_eq!(res.status(), 200, "a dot segment is removed before routing");
     let res = get(&mut app, "/download/../secret.txt", &[]).await;
     assert_eq!(res.status(), 404);
     assert!(header(&res, "content-disposition").is_none());

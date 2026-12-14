@@ -8,6 +8,28 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- **Path rules in front of the proxy could be passed.** Routing compared the
+  raw path while an upstream decodes it, so `/api/%61dmin`, `/api/x/../admin`,
+  `%2e%2e` segments or `/api/admin%2Fx` reached the upstream as `/api/admin`
+  past a group or middleware guarding `/api/admin` (goichi GHSA-m3r2-7wmp-m6vp
+  in Go). The path is now normalized before routing: encoded unreserved
+  characters and `%2F` decoded, dot segments resolved, empty segments dropped.
+- **One GraphQL request could hold a worker for seconds.** A 4 MB query took
+  5.6 s of CPU to parse and validate (goichi GHSA-mq7x-hpf5-vgqr in Go). A
+  query of more than 10 000 tokens or 1000 fields is now refused first.
+- **A panic in an MQTT `subscribe` handler ended the subscription.** One
+  message that made the handler panic stopped every later message on that
+  filter (goichi GHSA-7fv3-9jj3-gwcw in Go). The panic is now logged and the
+  next message is handled.
+
+### Changed
+
+- A parameter can no longer hold `/` sent as `%2F`: it now separates segments,
+  as in goichi (Go). `/./` and `//` in a path are removed, so `/files/./a`
+  serves `/files/a`.
+
 ## [0.0.9] - 2026-12-10
 
 ### Added
