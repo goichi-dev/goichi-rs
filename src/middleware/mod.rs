@@ -2,6 +2,7 @@
 //! or `Route::wrap`; the same instance protects every protocol the app
 //! serves.
 
+mod cache;
 mod compress;
 mod cors;
 mod idempotency;
@@ -12,6 +13,7 @@ mod request_id;
 mod timeout;
 mod webhook;
 
+pub use cache::{Cache, CacheStore, Private};
 pub use compress::Compress;
 pub use cors::Cors;
 pub use idempotency::{Idempotency, IdempotencyStore, Reserved};

@@ -251,7 +251,9 @@ impl Middleware for Jwt {
             match jwt.verify(&token) {
                 Ok(claims) => {
                     c.set(claims);
-                    Ok(next.run(c).await)
+                    let mut res = next.run(c).await;
+                    res.extensions_mut().insert(super::Private);
+                    Ok(res)
                 }
                 Err(err) => Ok(unauthorized(err.message())),
             }

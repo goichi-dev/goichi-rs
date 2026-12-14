@@ -41,8 +41,9 @@ already trusts. goichi-rs adds the layer on top.
   forwarding headers ignored, bounded memory), `Timeout` (streams keep
   flowing past the deadline), `Compress` (gzip/deflate, files streamed
   through the encoder, never SSE or other streams), `Webhook` (HMAC
-  signatures of Standard Webhooks, GitHub, Stripe, Slack and LINE) and
-  `Idempotency` (an `Idempotency-Key` retry gets the first answer).
+  signatures of Standard Webhooks, GitHub, Stripe, Slack and LINE),
+  `Idempotency` (an `Idempotency-Key` retry gets the first answer) and
+  `Cache` (never answers of one user; memory or a shared store).
 - Cookies with safe defaults, file serving and downloads that cannot leave
   their root, open-redirect-proof redirects, server-sent events, and
   `app.test` to run requests through the whole app without a port.
@@ -89,8 +90,8 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 ## Planned
 
 Catching up with goichi (Go) v0.17–v0.22, one at a time: sessions, file
-uploads, an outgoing HTTP client that refuses private addresses, a response
-cache, pub/sub and Redis-backed rate limits.
+uploads, an outgoing HTTP client that refuses private addresses, pub/sub and
+Redis-backed rate limits.
 
 ## Install
 
@@ -335,6 +336,35 @@ and answer format of goichi (Go), so both can share one store. While the
 store fails, or holds only requests in flight, requests get `503` rather than
 run without protection. Place it behind a rate limit: every key is kept for
 the TTL.
+
+### Response cache
+
+```rust
+use goichi::middleware::Cache;
+
+app.get("/products", list_products).wrap(Cache::new().ttl(Duration::from_secs(60)));
+```
+
+`Cache` keeps successful answers (status, `Content-Type` and body) and serves
+them again until the TTL (30 s) ends, marked `X-Cache: HIT`; an answer that
+ran is `X-Cache: MISS`. Only `GET` and `HEAD` by default (`methods`); the key
+is method, host, path and query, plus the body for other methods (`key(..)`
+to choose).
+
+It never serves or keeps a request with `Authorization`, a `Cookie` or
+`Range`, one `Jwt` let in, or one marked `Private` (`c.set(Private)` in your
+own authentication). It does not keep answers other than `2xx`, `206`,
+answers that set a cookie, carry `Cache-Control` `no-store`, `private` or
+`no-cache`, a `Content-Encoding` or a `Vary`, streams and files, or answers
+marked `Private` (`res.extensions_mut().insert(Private)`; `Jwt` inside the
+cache marks its answers). Put `Compress` and `Cors` outside it.
+
+Memory holds 10000 answers and 64 MiB (`max_entries`, `max_bytes`). For
+several instances give `store(..)` a `CacheStore`; it uses goichi (Go)'s keys
+and values, so both can share one. A store that fails or is slower than
+`store_timeout` (100 ms) is left alone for a second while requests run
+uncached. Whatever can write to the store chooses what the app answers from
+cache: give it a database of its own.
 
 ## WebSocket
 
