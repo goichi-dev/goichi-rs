@@ -35,6 +35,8 @@ mod file;
 mod forwarded;
 #[cfg(feature = "graphql")]
 mod graphql;
+#[cfg(feature = "httpclient")]
+pub mod httpclient;
 pub mod middleware;
 mod mount;
 #[cfg(feature = "mqtt")]

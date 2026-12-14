@@ -10,6 +10,16 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- `httpclient::Client` (feature `httpclient`; `https://` with
+  `httpclient-tls`) calls other HTTP servers and is safe to point at a URL a
+  user supplied: it connects to public addresses only unless `allow_networks`
+  says otherwise, checked on every address a name resolves to right before
+  connecting (SSRF, DNS rebinding, IPv4-mapped and NAT64 addresses), with
+  `allow_hosts`, a 30 s limit on the whole request, a 10 MiB answer limit, at
+  most 512 requests in flight per host, redirects only when
+  `max_redirects` is set (never https to http; credentials dropped on the way
+  to another origin) and errors that never show the path or query. As in
+  goichi (Go) v0.20.
 - `Context::form`, `form_value` and `form_file` read submitted forms,
   `multipart/form-data` or `application/x-www-form-urlencoded`, from the body
   only, never the URL. `Context::save_upload` stores an uploaded file under a
