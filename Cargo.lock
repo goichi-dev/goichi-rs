@@ -1121,6 +1121,7 @@ dependencies = [
  "hyper 1.13.1",
  "hyper-rustls",
  "hyper-util",
+ "multer",
  "prost",
  "rmcp",
  "rumqttc",

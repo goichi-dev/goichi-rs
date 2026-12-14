@@ -48,6 +48,7 @@ mod router;
 pub mod session;
 pub mod sse;
 pub mod tls;
+pub mod upload;
 pub mod ws;
 
 pub use app::{App, Config, Group, RoutingConfig};

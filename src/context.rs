@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
 use crate::router::Params;
+use crate::upload::{Form, FormFile, UploadRules};
 use crate::{Body, Error, Response, Result, RouteInfo};
 
 const JSON: &str = "application/json";
@@ -22,6 +23,7 @@ pub struct Context {
     parts: Parts,
     body: Option<Incoming>,
     read: Option<Bytes>,
+    form: Option<Arc<Form>>,
     params: Params,
     route: Option<Arc<RouteInfo>>,
     body_limit: usize,
@@ -43,6 +45,7 @@ impl Context {
             parts,
             body: Some(body),
             read: None,
+            form: None,
             params,
             route,
             body_limit,
@@ -195,6 +198,56 @@ impl Context {
         serde_json::from_slice(&bytes).map_err(|_| Error::bad_request("invalid JSON body"))
     }
 
+    /// The submitted form, read from the body: `multipart/form-data` or
+    /// `application/x-www-form-urlencoded`, and empty for any other content
+    /// type. The URL query is never part of it. Reads the whole body, so the
+    /// body limit applies; a malformed multipart body fails with `400`.
+    pub async fn form(&mut self) -> Result<Arc<Form>> {
+        if let Some(form) = &self.form {
+            return Ok(form.clone());
+        }
+        let body = self.body().await?;
+        let content_type = self.header(CONTENT_TYPE.as_str()).map(str::to_owned);
+        let form = Arc::new(crate::upload::parse(content_type.as_deref(), body).await?);
+        self.form = Some(form.clone());
+        Ok(form)
+    }
+
+    /// The first value of form field `name`; see `form`. Unlike `query` it
+    /// never reads the URL, so a link cannot fill in for a form field.
+    pub async fn form_value(&mut self, name: &str) -> Result<Option<String>> {
+        Ok(self.form().await?.value(name).map(str::to_owned))
+    }
+
+    /// The first file uploaded as form field `name` of a multipart form.
+    /// Store it with `save_upload`.
+    pub async fn form_file(&mut self, name: &str) -> Result<Option<FormFile>> {
+        Ok(self.form().await?.file(name).cloned())
+    }
+
+    /// Stores an uploaded file in `dir` under a new random name and returns
+    /// that name. The client's file name is never used, so it cannot reach
+    /// outside `dir`, overwrite a file or pick an executable extension; the
+    /// extension comes from the detected type (`.bin` when there is none for
+    /// it). The type is detected from the first 512 bytes as
+    /// `upload::detect_content_type` does, which recognises common images,
+    /// audio, video, PDF, ZIP and text but not SVG, office documents or
+    /// anything it reports as `application/octet-stream`. The file is
+    /// created new, never over an existing file or link, readable by the
+    /// owner only on Unix (mode `0600`).
+    ///
+    /// A file over `rules.max_size` fails with `413` `upload too large`, a
+    /// type not in `rules.types` with `415` `upload type not allowed`;
+    /// nothing is left in `dir` on any error.
+    pub async fn save_upload(
+        &self,
+        file: &FormFile,
+        dir: impl AsRef<std::path::Path>,
+        rules: &UploadRules,
+    ) -> Result<String> {
+        crate::upload::save(file, dir.as_ref(), rules).await
+    }
+
     /// Starts a response with the given status.
     pub fn status(&self, status: StatusCode) -> Reply {
         Reply { status }
@@ -245,7 +298,7 @@ impl Reply {
     }
 }
 
-fn decode_form(raw: &str) -> String {
+pub(crate) fn decode_form(raw: &str) -> String {
     crate::router::decode(&raw.replace('+', " "))
 }
 

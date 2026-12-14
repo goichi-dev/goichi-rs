@@ -10,6 +10,15 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- `Context::form`, `form_value` and `form_file` read submitted forms,
+  `multipart/form-data` or `application/x-www-form-urlencoded`, from the body
+  only, never the URL. `Context::save_upload` stores an uploaded file under a
+  random name with an extension from its detected type, checked against
+  `upload::UploadRules` (`types`, judged from the content; `max_size`,
+  10 MiB by default): `413` `upload too large`, `415` `upload type not
+  allowed`, nothing left behind on error, mode `0600` on Unix.
+  `upload::detect_content_type` is Go's `http.DetectContentType`. As in
+  goichi (Go) v0.17.
 - `middleware::Webhook` checks the HMAC-SHA256 signature of a webhook body
   and answers `401` otherwise, with schemes for Standard Webhooks (default),
   GitHub, Stripe, Slack and LINE, or one of your own (`WebhookScheme::custom`).
