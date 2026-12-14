@@ -45,6 +45,7 @@ pub mod proxy;
 mod redirect;
 mod route;
 mod router;
+pub mod session;
 pub mod sse;
 pub mod tls;
 pub mod ws;

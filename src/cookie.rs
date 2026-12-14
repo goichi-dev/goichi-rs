@@ -210,23 +210,8 @@ impl Context {
     /// has a domain or a path other than `/`. A response carries one cookie
     /// per name: setting a name again replaces the earlier one.
     pub fn set_cookie(&self, res: &mut Response, cookie: &Cookie) -> Result<()> {
-        let value = cookie.header(self.is_https())?;
-        let headers = res.headers_mut();
-        let prefix = format!("{}=", cookie.name);
-        let kept: Vec<HeaderValue> = headers
-            .get_all(SET_COOKIE)
-            .iter()
-            .filter(|v| !v.as_bytes().starts_with(prefix.as_bytes()))
-            .cloned()
-            .collect();
-        headers.remove(SET_COOKIE);
-        for v in kept {
-            headers.append(SET_COOKIE, v);
-        }
-        headers.append(SET_COOKIE, value);
-        Ok(())
+        set_cookie(res, cookie, self.is_https())
     }
-
     /// Tells the client to delete the named cookies, which must have been
     /// set with path `/` and no domain. Delete a cookie set with another
     /// path or domain with `set_cookie`, giving the same path and domain and
@@ -275,6 +260,26 @@ fn is_cookie_value_char(b: u8) -> bool {
         || (0x2d..=0x3a).contains(&b)
         || (0x3c..=0x5b).contains(&b)
         || (0x5d..=0x7e).contains(&b)
+}
+
+/// Adds a `Set-Cookie` header for `cookie` to `res`, replacing an earlier
+/// one of the same name.
+pub(crate) fn set_cookie(res: &mut Response, cookie: &Cookie, https: bool) -> Result<()> {
+    let value = cookie.header(https)?;
+    let headers = res.headers_mut();
+    let prefix = format!("{}=", cookie.name);
+    let kept: Vec<HeaderValue> = headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter(|v| !v.as_bytes().starts_with(prefix.as_bytes()))
+        .cloned()
+        .collect();
+    headers.remove(SET_COOKIE);
+    for v in kept {
+        headers.append(SET_COOKIE, v);
+    }
+    headers.append(SET_COOKIE, value);
+    Ok(())
 }
 
 #[cfg(test)]

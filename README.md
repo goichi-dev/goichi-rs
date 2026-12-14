@@ -44,6 +44,8 @@ already trusts. goichi-rs adds the layer on top.
   signatures of Standard Webhooks, GitHub, Stripe, Slack and LINE),
   `Idempotency` (an `Idempotency-Key` retry gets the first answer) and
   `Cache` (never answers of one user; memory or a shared store).
+- Server-side sessions (`goichi::session`) in a cookie with a 256-bit ID the
+  server makes, never one a client plants.
 - Cookies with safe defaults, file serving and downloads that cannot leave
   their root, open-redirect-proof redirects, server-sent events, and
   `app.test` to run requests through the whole app without a port.
@@ -89,9 +91,9 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 ## Planned
 
-Catching up with goichi (Go) v0.17–v0.22, one at a time: sessions, file
-uploads, an outgoing HTTP client that refuses private addresses, pub/sub and
-Redis-backed rate limits.
+Catching up with goichi (Go) v0.17–v0.22, one at a time: file uploads, an
+outgoing HTTP client that refuses private addresses, pub/sub and Redis-backed
+rate limits.
 
 ## Install
 
@@ -426,6 +428,42 @@ be faked), the request URI's scheme or the first `X-Forwarded-Proto` value
 (`c.is_https()`). On plain connections clients can send that header, so it is
 only used to add protection and never to allow anything; check `c.tls()` when
 you need the real thing.
+
+## Sessions
+
+```rust
+use goichi::session::{self, MemoryStore, Sessions};
+
+app.wrap(Sessions::new(MemoryStore::new()));
+
+app.post("/login", |c: Context| async move {
+    // ... check the password
+    let s = session::get(&c);
+    s.regenerate();                 // a new ID on every change of privilege
+    s.set("user_id", &42)?;
+    c.no_content()
+});
+app.get("/me", |c: Context| async move {
+    let id: Option<u64> = session::get(&c).get("user_id")?;
+    c.json(&id)
+});
+```
+
+A session starts only when a handler stores something, so anonymous traffic
+costs the store nothing. Its ID is 256 random bits made by the server: an ID
+the store does not know is ignored, never adopted (session fixation), and a
+malformed one never reaches the store. `regenerate` gives a new ID and
+deletes the old one; `destroy` deletes the session and clears the cookie.
+Once either has ended an ID, a request still running with it cannot bring it
+back: the store's `update` stores only sessions it still holds.
+
+The cookie is `session`, `Path=/`, `HttpOnly`, `SameSite=Lax`, and `Secure`
+on HTTPS requests (`cookie_name`, `cookie_path`, `cookie_domain`,
+`same_site`, `secure`). Sessions end after 30 minutes unused or 24 hours after
+they began (`idle_timeout`, `absolute_timeout`). `MemoryStore` serves one
+instance; for more, implement `session::Store`. Sessions are stored as goichi
+(Go) stores them, so both can share a store. A store that fails is a `500`,
+never a silently lost session.
 
 ## Files
 

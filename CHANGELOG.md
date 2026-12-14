@@ -45,6 +45,12 @@ While the version is `0.0.x`, any release may contain breaking changes.
   filter (goichi GHSA-7fv3-9jj3-gwcw in Go). The panic is now logged and the
   next message is handled.
 
+- `goichi::session`: server-side sessions with `Sessions` middleware,
+  `session::get`, `Session::{get, set, delete, regenerate, destroy}`,
+  idle and absolute timeouts, `MemoryStore` and the `Store` trait, in
+  goichi (Go)'s format. IDs are made by the server and never adopted from a
+  client. As in goichi (Go) v0.17.
+
 ### Changed
 
 - `Jwt` marks the responses it let through `Private`.
