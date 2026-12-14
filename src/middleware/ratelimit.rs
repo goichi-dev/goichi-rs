@@ -2,23 +2,50 @@ use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::net::{IpAddr, Ipv6Addr};
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use futures_util::FutureExt;
 use hyper::StatusCode;
-use hyper::header::{HeaderValue, RETRY_AFTER};
+use hyper::header::{HeaderName, HeaderValue, RETRY_AFTER};
+use sha2::{Digest, Sha256};
 
 use crate::context::json_error;
 use crate::forwarded::{Cidr, canonical, client_ip};
-use crate::{BoxFuture, Context, Middleware, Next, Response, Result};
+use crate::{BoxError, BoxFuture, Context, Middleware, Next, Response, Result};
 
 const SHARDS: usize = 16;
 const DEFAULT_LIMIT: u32 = 100;
 const DEFAULT_WINDOW: Duration = Duration::from_secs(60);
 const DEFAULT_MAX_KEYS: usize = 100_000;
 const FULL_PURGE_INTERVAL: u64 = 1_000_000_000;
+const DEFAULT_STORE_TIMEOUT: Duration = Duration::from_millis(250);
+const STORE_RETRY: u64 = 1_000_000_000;
 
 type KeyFn = Arc<dyn Fn(&Context) -> String + Send + Sync>;
+
+/// Counts requests for `RateLimit` in a place several instances share, such
+/// as Redis. Implementations must be safe for concurrent use.
+pub trait RateLimitStore: Send + Sync + 'static {
+    /// Counts one request for `key` and returns how many the current window
+    /// holds, this one included, and how long the window still lasts. The
+    /// first request of a key starts a window of length `window`; later ones
+    /// do not extend it.
+    fn add(
+        &self,
+        key: String,
+        window: Duration,
+    ) -> BoxFuture<std::result::Result<(u64, Duration), BoxError>>;
+}
+
+#[derive(Clone)]
+struct Shared {
+    name: String,
+    store: Arc<dyn RateLimitStore>,
+    timeout: Duration,
+}
 
 /// Limits how many requests each client may make, answering the rest with
 /// `429 Too Many Requests`, `{"error":"too many requests, slow down"}` and a
@@ -44,6 +71,12 @@ type KeyFn = Arc<dyn Fn(&Context) -> String + Send + Sync>;
 /// clients down instead of exhausting memory. Keys from `key` are stored as
 /// a 128-bit keyed hash, so long keys cost no extra memory.
 ///
+/// With `store`, the instances of an app count together in fixed windows:
+/// `limit` requests per `window`, burst ignored. While the store fails or
+/// takes longer than `store_timeout`, each instance counts for itself as
+/// above, asks the store again once a second, and writes the failure to
+/// standard error once.
+///
 /// `RateLimit::default()` allows 100 requests per minute per client.
 #[derive(Clone)]
 pub struct RateLimit {
@@ -63,6 +96,15 @@ struct Inner {
     hashers: [RandomState; 3],
     shards: Vec<Mutex<Shard>>,
     overflow: Mutex<u64>,
+    shared: Option<Shared>,
+    headers: bool,
+    retry_at: AtomicU64,
+}
+
+struct Verdict {
+    over: bool,
+    remaining: u64,
+    reset: u64,
 }
 
 #[derive(Default)]
@@ -92,6 +134,8 @@ impl std::fmt::Debug for RateLimit {
             .field("max_keys", &self.inner.max_keys)
             .field("trusted_proxies", &self.inner.trusted)
             .field("custom_key", &self.inner.key_fn.is_some())
+            .field("store", &self.inner.shared.as_ref().map(|s| &s.name))
+            .field("headers", &self.inner.headers)
             .finish()
     }
 }
@@ -123,7 +167,62 @@ impl RateLimit {
             max_keys: DEFAULT_MAX_KEYS,
             key_fn: None,
             trusted: Vec::new(),
+            shared: None,
+            headers: false,
         })
+    }
+
+    /// Counts in `store` for all instances of the app together, as goichi
+    /// (Go)'s `middleware/redislimit` does in Redis. `name` tells this limit
+    /// from the others in the store; limits with the same name share their
+    /// counters. Keys are `<name>:i<hex>` for a client address (16 bytes,
+    /// IPv4 as IPv4-mapped IPv6, IPv6 cut to its `/64`) and `<name>:k<hex>`
+    /// for the first 16 bytes of the SHA-256 of a `key`, as goichi (Go)
+    /// writes them, so instances of both can share a store.
+    ///
+    /// # Panics
+    ///
+    /// When `name` is empty.
+    pub fn store(self, name: &str, store: impl RateLimitStore) -> Self {
+        assert!(!name.is_empty(), "RateLimit: a store needs a name");
+        let mut s = self.settings();
+        let timeout = s
+            .shared
+            .as_ref()
+            .map_or(DEFAULT_STORE_TIMEOUT, |sh| sh.timeout);
+        s.shared = Some(Shared {
+            name: name.to_owned(),
+            store: Arc::new(store),
+            timeout,
+        });
+        Self::build(s)
+    }
+
+    /// How long to wait for the store before counting locally, 250
+    /// milliseconds by default.
+    ///
+    /// # Panics
+    ///
+    /// When no store is set or `timeout` is zero.
+    pub fn store_timeout(self, timeout: Duration) -> Self {
+        assert!(
+            !timeout.is_zero(),
+            "RateLimit: store_timeout must be greater than zero"
+        );
+        let mut s = self.settings();
+        s.shared
+            .as_mut()
+            .expect("RateLimit: store_timeout needs a store")
+            .timeout = timeout;
+        Self::build(s)
+    }
+
+    /// Sends `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`
+    /// (seconds) with every answer. `Retry-After` is always sent with a `429`.
+    pub fn headers(self, on: bool) -> Self {
+        let mut s = self.settings();
+        s.headers = on;
+        Self::build(s)
     }
 
     /// How many requests a client may make at once before the even rate
@@ -157,7 +256,8 @@ impl RateLimit {
 
     /// Identifies clients by the string `key` returns instead of by address,
     /// for example a user ID set by authentication middleware. Requests that
-    /// return the same string share one allowance.
+    /// return the same string share one allowance; an empty string falls
+    /// back to the client's address.
     ///
     /// Avoid keys taken straight from request headers or the query string
     /// unless they are verified: a client can change them on every request.
@@ -207,6 +307,8 @@ impl RateLimit {
             max_keys: i.max_keys,
             key_fn: i.key_fn.clone(),
             trusted: i.trusted.clone(),
+            shared: i.shared.clone(),
+            headers: i.headers,
         }
     }
 
@@ -227,6 +329,9 @@ impl RateLimit {
                 hashers: [RandomState::new(), RandomState::new(), RandomState::new()],
                 shards: (0..SHARDS).map(|_| Mutex::default()).collect(),
                 overflow: Mutex::new(0),
+                shared: s.shared,
+                headers: s.headers,
+                retry_at: AtomicU64::new(0),
             }),
         }
     }
@@ -239,23 +344,108 @@ struct Settings {
     max_keys: usize,
     key_fn: Option<KeyFn>,
     trusted: Vec<Cidr>,
+    shared: Option<Shared>,
+    headers: bool,
 }
 
 impl Inner {
-    fn key(&self, c: &Context) -> Key {
-        match &self.key_fn {
-            Some(f) => {
-                let raw = f(c);
-                let hi = self.hashers[0].hash_one(raw.as_bytes());
-                let lo = self.hashers[1].hash_one(raw.as_bytes());
-                Key::Hashed((u128::from(hi) << 64) | u128::from(lo))
-            }
-            None => Key::Ip(group(client_ip(
-                c.remote_addr(),
-                c.headers(),
-                &self.trusted,
-            ))),
+    fn identify(&self, c: &Context) -> (Key, String) {
+        let named = self.key_fn.as_ref().map(|f| f(c)).filter(|k| !k.is_empty());
+        if let Some(raw) = named {
+            let hi = self.hashers[0].hash_one(raw.as_bytes());
+            let lo = self.hashers[1].hash_one(raw.as_bytes());
+            let shared = if self.shared.is_some() {
+                format!("k{}", hex(&Sha256::digest(raw.as_bytes())[..16]))
+            } else {
+                String::new()
+            };
+            return (Key::Hashed((u128::from(hi) << 64) | u128::from(lo)), shared);
         }
+        let ip = group(client_ip(c.remote_addr(), c.headers(), &self.trusted));
+        let shared = if self.shared.is_some() {
+            let bytes = match ip {
+                IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
+                IpAddr::V6(v6) => v6.octets(),
+            };
+            format!("i{}", hex(&bytes))
+        } else {
+            String::new()
+        };
+        (Key::Ip(ip), shared)
+    }
+
+    fn local(&self, key: Key, now: u64) -> Verdict {
+        match self.check_full(key, now) {
+            (Decision::Allow, tat) => {
+                let used = tat.saturating_sub(now);
+                Verdict {
+                    over: false,
+                    remaining: self.burst_offset.saturating_sub(used) / self.interval,
+                    reset: used,
+                }
+            }
+            (Decision::Deny(wait), _) => Verdict {
+                over: true,
+                remaining: 0,
+                reset: wait,
+            },
+        }
+    }
+
+    async fn counted(&self, shared: &Shared, store_key: String, key: Key, now: u64) -> Verdict {
+        let at = self.retry_at.load(Ordering::Acquire);
+        if at != 0
+            && (now < at
+                || self
+                    .retry_at
+                    .compare_exchange(
+                        at,
+                        now.saturating_add(STORE_RETRY),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_err())
+        {
+            return self.local(key, now);
+        }
+        let full = format!("{}:{store_key}", shared.name);
+        let call =
+            std::panic::catch_unwind(AssertUnwindSafe(|| shared.store.add(full, self.window)));
+        let err = match call {
+            Ok(future) => {
+                match tokio::time::timeout(shared.timeout, AssertUnwindSafe(future).catch_unwind())
+                    .await
+                {
+                    Ok(Ok(Ok((count, left)))) if count > 0 => {
+                        self.retry_at.store(0, Ordering::Release);
+                        let left =
+                            u64::try_from(left.min(self.window).as_nanos()).unwrap_or(u64::MAX);
+                        let limit = u64::from(self.limit);
+                        return Verdict {
+                            over: count > limit,
+                            remaining: limit.saturating_sub(count),
+                            reset: left,
+                        };
+                    }
+                    Ok(Ok(Ok((count, _)))) => format!("the store counted {count}"),
+                    Ok(Ok(Err(err))) => err.to_string(),
+                    Ok(Err(_)) => "the store panicked".to_owned(),
+                    Err(_) => "no answer in time".to_owned(),
+                }
+            }
+            Err(_) => "the store panicked".to_owned(),
+        };
+        if self
+            .retry_at
+            .swap(now.saturating_add(STORE_RETRY), Ordering::AcqRel)
+            == 0
+        {
+            eprintln!(
+                "goichi: rate limit {:?}: the store failed, this instance counts alone: {:?}",
+                shared.name, err
+            );
+        }
+        self.local(key, now)
     }
 
     fn now(&self) -> u64 {
@@ -264,7 +454,12 @@ impl Inner {
             .saturating_add(1)
     }
 
+    #[cfg(test)]
     fn check(&self, key: Key, now: u64) -> Decision {
+        self.check_full(key, now).0
+    }
+
+    fn check_full(&self, key: Key, now: u64) -> (Decision, u64) {
         let shard_cap = self.max_keys.div_ceil(SHARDS);
         let index = (self.hashers[2].hash_one(key) as usize) % SHARDS;
         let mut shard = lock(&self.shards[index]);
@@ -285,7 +480,7 @@ impl Inner {
                     let mut overflow = lock(&self.overflow);
                     let (decision, tat) = self.gcra(*overflow, now);
                     *overflow = tat;
-                    return decision;
+                    return (decision, tat);
                 }
                 0
             }
@@ -294,7 +489,7 @@ impl Inner {
         if decision == Decision::Allow {
             shard.map.insert(key, tat);
         }
-        decision
+        (decision, tat)
     }
 
     fn gcra(&self, stored: u64, now: u64) -> (Decision, u64) {
@@ -319,6 +514,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn retry_after_secs(nanos: u64) -> u64 {
     nanos.div_ceil(1_000_000_000).max(1)
 }
@@ -334,19 +533,40 @@ impl Middleware for RateLimit {
     fn call(&self, c: Context, next: Next) -> BoxFuture<Result<Response>> {
         let inner = self.inner.clone();
         Box::pin(async move {
-            let key = inner.key(&c);
-            match inner.check(key, inner.now()) {
-                Decision::Allow => Ok(next.run(c).await),
-                Decision::Deny(wait) => {
-                    let mut res = json_error(
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "too many requests, slow down",
-                    );
-                    res.headers_mut()
-                        .insert(RETRY_AFTER, HeaderValue::from(retry_after_secs(wait)));
-                    Ok(res)
-                }
+            let (key, store_key) = inner.identify(&c);
+            let now = inner.now();
+            let verdict = match &inner.shared {
+                Some(shared) => inner.counted(shared, store_key, key, now).await,
+                None => inner.local(key, now),
+            };
+            let reset = retry_after_secs(verdict.reset);
+            let mut res = if verdict.over {
+                let mut res = json_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "too many requests, slow down",
+                );
+                res.headers_mut()
+                    .insert(RETRY_AFTER, HeaderValue::from(reset));
+                res
+            } else {
+                next.run(c).await
+            };
+            if inner.headers {
+                let h = res.headers_mut();
+                h.insert(
+                    HeaderName::from_static("ratelimit-limit"),
+                    HeaderValue::from(inner.limit),
+                );
+                h.insert(
+                    HeaderName::from_static("ratelimit-remaining"),
+                    HeaderValue::from(verdict.remaining),
+                );
+                h.insert(
+                    HeaderName::from_static("ratelimit-reset"),
+                    HeaderValue::from(reset),
+                );
             }
+            Ok(res)
         })
     }
 }

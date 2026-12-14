@@ -101,9 +101,9 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 ## Planned
 
-Catching up with goichi (Go) v0.17–v0.22: Redis-backed rate limits, then
-ready-made Redis stores for sessions, the cache and Idempotency-Key and a
-Redis pub/sub broker (today: implement their traits).
+Ready-made Redis implementations of the traits goichi (Go) ships as modules:
+the rate-limit, session, cache and Idempotency-Key stores and the pub/sub
+broker. Until then, implement the traits.
 
 ## Install
 
@@ -280,9 +280,15 @@ retry-after: 1
   rightmost address that is not a trusted proxy is used. IPv6 clients are
   grouped by `/64`. Idle entries expire and at most `max_keys` (100 000)
   clients are tracked; past that, new clients share one allowance instead of
-  growing memory. `.key(|c| ...)` limits by anything else, such as a user ID.
-  `RateLimit::default()` is 100 requests per minute; a zero limit or window
-  panics instead of meaning "unlimited".
+  growing memory. `.key(|c| ...)` limits by anything else, such as a user ID;
+  an empty key falls back to the address. `.headers(true)` sends
+  `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`.
+  `.store("api", store)` counts for all instances together in fixed windows
+  through a `RateLimitStore` (such as Redis), with goichi (Go)'s keys, so both
+  can share the counters; while the store fails or takes longer than
+  `store_timeout` (250 ms) each instance counts alone, asks again once a
+  second and logs the failure once. `RateLimit::default()` is 100 requests
+  per minute; a zero limit or window panics instead of meaning "unlimited".
 - **`Timeout`** answers `503 {"error":"request timeout"}` when the response
   is not ready in time and cancels the handler, which can never send a late
   second response. The deadline covers the response head only, so
