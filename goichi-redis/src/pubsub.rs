@@ -1,0 +1,202 @@
+//! A `goichi::pubsub::Broker` that carries messages between the instances of
+//! an app through Redis pub/sub.
+//!
+//! ```no_run
+//! # fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! use std::sync::Arc;
+//!
+//! use goichi::pubsub::{Config, Hub};
+//!
+//! let client = goichi_redis::redis::Client::open("redis://127.0.0.1/")?;
+//! let hub = Hub::new(Config {
+//!     broker: Some(Arc::new(goichi_redis::pubsub::Broker::new(client))),
+//!     ..Config::default()
+//! });
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A topic is the Redis channel `pubsub:<topic>` by default. Each message goes
+//! out as `HEADER`, a 16-byte id of the sending `Broker`, then the data, so an
+//! instance can skip its own messages: its subscribers already have them. A
+//! message without `HEADER`, sent by another program, is delivered as it is.
+//!
+//! `run` returns an error when the connection drops or Redis stops answering
+//! its pings, so the hub reports it to `Config::on_error` and subscribes
+//! again.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_util::StreamExt;
+use goichi::pubsub::Deliver;
+use goichi::{BoxError, BoxFuture};
+use redis::aio::ConnectionManager;
+use tokio::sync::OnceCell;
+
+/// Starts every message a `Broker` publishes.
+pub const HEADER: &[u8] = b"\x00goichi\x01";
+
+const ID_SIZE: usize = 16;
+const PING_EVERY: Duration = Duration::from_secs(5);
+
+/// A `goichi::pubsub::Broker` on a Redis server. In a cluster, give it a
+/// client of any one node: Redis passes a `PUBLISH` to the subscribers of
+/// every node.
+#[derive(Clone)]
+pub struct Broker {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    client: redis::Client,
+    prefix: String,
+    id: [u8; ID_SIZE],
+    publisher: OnceCell<ConnectionManager>,
+}
+
+impl std::fmt::Debug for Broker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Broker")
+            .field("prefix", &self.inner.prefix)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Broker {
+    /// A broker on `client` with the channel prefix `pubsub:`. It connects
+    /// on first use: publishing through a connection that reconnects by
+    /// itself, subscribing through one of its own.
+    pub fn new(client: redis::Client) -> Self {
+        Self::build(client, "pubsub:".to_owned())
+    }
+
+    /// Sets the channel prefix, `pubsub:` by default. Give each app sharing a
+    /// Redis server its own prefix.
+    pub fn prefix(self, prefix: impl Into<String>) -> Self {
+        Self::build(self.inner.client.clone(), prefix.into())
+    }
+
+    fn build(client: redis::Client, prefix: String) -> Self {
+        let mut id = [0u8; ID_SIZE];
+        getrandom::fill(&mut id).expect("goichi-redis: no random source");
+        Self {
+            inner: Arc::new(Inner {
+                client,
+                prefix,
+                id,
+                publisher: OnceCell::new(),
+            }),
+        }
+    }
+}
+
+impl Inner {
+    fn open<'a>(&self, payload: &'a [u8]) -> Option<&'a [u8]> {
+        match payload.strip_prefix(HEADER) {
+            Some(rest) if rest.len() >= ID_SIZE => {
+                (rest[..ID_SIZE] != self.id).then(|| &rest[ID_SIZE..])
+            }
+            _ => Some(payload),
+        }
+    }
+
+    fn handle(&self, msg: &redis::Msg, deliver: &Deliver) {
+        let Ok(channel) = msg.get_channel::<Vec<u8>>() else {
+            return;
+        };
+        let Ok(channel) = std::str::from_utf8(&channel) else {
+            return;
+        };
+        let Some(topic) = channel.strip_prefix(self.prefix.as_str()) else {
+            return;
+        };
+        if let Some(data) = self.open(msg.get_payload_bytes()) {
+            deliver.deliver(topic, Bytes::copy_from_slice(data));
+        }
+    }
+}
+
+impl goichi::pubsub::Broker for Broker {
+    fn publish(&self, topic: &str, data: Bytes) -> BoxFuture<Result<(), BoxError>> {
+        let inner = self.inner.clone();
+        let channel = format!("{}{topic}", inner.prefix);
+        Box::pin(async move {
+            let conn = inner
+                .publisher
+                .get_or_try_init(|| ConnectionManager::new(inner.client.clone()))
+                .await?;
+            let mut msg = Vec::with_capacity(HEADER.len() + ID_SIZE + data.len());
+            msg.extend_from_slice(HEADER);
+            msg.extend_from_slice(&inner.id);
+            msg.extend_from_slice(&data);
+            redis::cmd("PUBLISH")
+                .arg(channel)
+                .arg(msg)
+                .query_async::<()>(&mut conn.clone())
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn run(&self, deliver: Deliver) -> BoxFuture<Result<(), BoxError>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            let (mut sink, mut stream) = inner.client.get_async_pubsub().await?.split();
+            sink.psubscribe(format!("{}*", glob(&inner.prefix))).await?;
+            loop {
+                match tokio::time::timeout(PING_EVERY, stream.next()).await {
+                    Ok(Some(msg)) => inner.handle(&msg, &deliver),
+                    Ok(None) => return Err("goichi-redis: the pub/sub connection dropped".into()),
+                    Err(_) => match tokio::time::timeout(PING_EVERY, sink.ping::<redis::Value>())
+                        .await
+                    {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(err)) => return Err(err.into()),
+                        Err(_) => return Err("goichi-redis: Redis did not answer a ping".into()),
+                    },
+                }
+            }
+        })
+    }
+}
+
+fn glob(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_escapes_pattern_characters() {
+        assert_eq!(glob("pubsub:"), "pubsub:");
+        assert_eq!(glob("a*b?c[d]e\\f"), "a\\*b\\?c\\[d\\]e\\\\f");
+    }
+
+    #[test]
+    fn open_skips_own_messages_and_keeps_foreign_ones() {
+        let broker = Broker::new(redis::Client::open("redis://127.0.0.1/").unwrap());
+        let inner = &broker.inner;
+        let mut own = HEADER.to_vec();
+        own.extend_from_slice(&inner.id);
+        own.extend_from_slice(b"x");
+        assert_eq!(inner.open(&own), None);
+        let mut other = HEADER.to_vec();
+        other.extend_from_slice(&[7u8; ID_SIZE]);
+        other.extend_from_slice(b"hello");
+        assert_eq!(inner.open(&other), Some(&b"hello"[..]));
+        assert_eq!(inner.open(b"plain"), Some(&b"plain"[..]));
+        let short = [HEADER, b"abc"].concat();
+        assert_eq!(inner.open(&short), Some(&short[..]));
+    }
+}

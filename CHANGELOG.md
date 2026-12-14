@@ -8,6 +8,12 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Redis stores in a crate of their own, [`goichi-redis`](goichi-redis), with
+  its own changelog: rate-limit, session, cache and Idempotency-Key stores
+  and a pub/sub broker, sharing Redis with goichi (Go)'s Redis modules.
+
 ## [0.0.10] - 2026-12-14
 
 ### Added

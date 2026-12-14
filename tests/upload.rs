@@ -418,7 +418,7 @@ async fn an_abandoned_upload_leaves_nothing() {
             let finished = tokio::select! {
                 biased;
                 _ = c.save_upload(&file, &target, &rules) => true,
-                _ = tokio::time::sleep(std::time::Duration::from_millis(1)) => false,
+                _ = std::future::ready(()) => false,
             };
             c.text(finished.to_string())
         }
