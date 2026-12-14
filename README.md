@@ -40,8 +40,9 @@ already trusts. goichi-rs adds the layer on top.
   auth), `RequestId`, `Logger`, `RateLimit` (per client address, spoofed
   forwarding headers ignored, bounded memory), `Timeout` (streams keep
   flowing past the deadline), `Compress` (gzip/deflate, files streamed
-  through the encoder, never SSE or other streams) and `Webhook` (HMAC
-  signatures of Standard Webhooks, GitHub, Stripe, Slack and LINE).
+  through the encoder, never SSE or other streams), `Webhook` (HMAC
+  signatures of Standard Webhooks, GitHub, Stripe, Slack and LINE) and
+  `Idempotency` (an `Idempotency-Key` retry gets the first answer).
 - Cookies with safe defaults, file serving and downloads that cannot leave
   their root, open-redirect-proof redirects, server-sent events, and
   `app.test` to run requests through the whole app without a port.
@@ -89,7 +90,7 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 Catching up with goichi (Go) v0.17–v0.22, one at a time: sessions, file
 uploads, an outgoing HTTP client that refuses private addresses, a response
-cache, Idempotency-Key, pub/sub and Redis-backed rate limits.
+cache, pub/sub and Redis-backed rate limits.
 
 ## Install
 
@@ -305,6 +306,35 @@ timestamp header sent twice is refused. Signed timestamps must be within five
 minutes either way (`tolerance`). GitHub and LINE sign no timestamp, so a
 captured request can be sent again: drop repeats by their delivery or event
 ID. The handler reads the same body with `c.body()`.
+
+### Idempotency-Key
+
+```rust
+use goichi::middleware::Idempotency;
+
+app.wrap(jwt).wrap(Idempotency::new());   // after authentication
+```
+
+A `POST` or `PATCH` carrying an `Idempotency-Key` header runs once; a retry
+with the same key gets the first answer (status, `Content-Type`, `Location`
+and body) with `Idempotent-Replayed: true`. A retry while the first request
+runs gets `409`, the key reused for a different request (method, host, path,
+query, media type or body; a new multipart boundary does not count) gets
+`422`, and a malformed key `400`. Answers of `1xx`, `408`, `429` or `5xx`,
+handler errors, panics, streamed bodies and answers over `max_body_size`
+(1 MiB) are not kept, so the client may try again.
+
+Keys belong to their sender: the subject and issuer of the token `Jwt`
+checked, else the `Authorization` header, else the client's address
+(`trusted_proxies` as for `RateLimit`), or what `scope(..)` returns. Answers
+are kept 24 hours (`ttl`), and a key is held for one minute while its request
+runs (`lock_timeout`). The memory store keeps 10000 keys and 64 MiB of answers
+(`max_entries`, `max_bytes`), dropping the oldest answers when full; for
+several instances give `store(..)` an `IdempotencyStore`. It uses the keys
+and answer format of goichi (Go), so both can share one store. While the
+store fails, or holds only requests in flight, requests get `503` rather than
+run without protection. Place it behind a rate limit: every key is kept for
+the TTL.
 
 ## WebSocket
 

@@ -4,6 +4,7 @@
 
 mod compress;
 mod cors;
+mod idempotency;
 mod jwt;
 mod logger;
 mod ratelimit;
@@ -13,6 +14,7 @@ mod webhook;
 
 pub use compress::Compress;
 pub use cors::Cors;
+pub use idempotency::{Idempotency, IdempotencyStore, Reserved};
 pub use jwt::{Algorithm, Claims, Jwt};
 pub use logger::Logger;
 pub use ratelimit::RateLimit;

@@ -16,6 +16,12 @@ While the version is `0.0.x`, any release may contain breaking changes.
   Constant-time comparison, several secrets for rotation, a header sent twice
   refused, signed timestamps within `tolerance` (five minutes). As in goichi
   (Go) v0.22.
+- `middleware::Idempotency` runs a request with an `Idempotency-Key` once
+  and answers a retry with the first answer (`Idempotent-Replayed: true`);
+  `409` while the first runs, `422` for the key reused on another request,
+  `503` while the store fails. Keys are scoped to the token's subject, the
+  `Authorization` header or the client. Memory store by default, or any
+  `IdempotencyStore`, in goichi (Go)'s format. As in goichi (Go) v0.22.
 
 ### Security
 

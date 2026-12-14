@@ -16,6 +16,10 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub(crate) type BoxHandler = Arc<dyn Fn(Context) -> BoxFuture<Result<Response>> + Send + Sync>;
 pub(crate) type BoxMiddleware = Arc<dyn Middleware>;
 
+/// Marks a response made from a handler error or a panic.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Failed;
+
 /// Code that runs around a handler.
 ///
 /// Any `async fn(Context, Next) -> Result<Response>` is a middleware. Call
@@ -123,7 +127,9 @@ where
         Ok(Err(err)) => error_response(&err),
         Err(_) => {
             eprintln!("goichi: handler panicked");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
+            let mut res = json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error");
+            res.extensions_mut().insert(Failed);
+            res
         }
     }
 }
@@ -132,5 +138,7 @@ pub(crate) fn error_response(err: &Error) -> Response {
     if !err.status().is_client_error() {
         eprintln!("goichi: handler error: {err}");
     }
-    json_error(err.status(), &err.client_message())
+    let mut res = json_error(err.status(), &err.client_message());
+    res.extensions_mut().insert(Failed);
+    res
 }
