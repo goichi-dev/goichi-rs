@@ -22,6 +22,12 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `503` while the store fails. Keys are scoped to the token's subject, the
   `Authorization` header or the client. Memory store by default, or any
   `IdempotencyStore`, in goichi (Go)'s format. As in goichi (Go) v0.22.
+- `middleware::Cache` keeps successful answers in memory, or in any
+  `CacheStore` shared by instances (goichi (Go)'s format; a failing store is
+  left alone for a second), and serves them with `X-Cache: HIT`. Requests
+  with `Authorization`, a `Cookie`, `Range`, a token `Jwt` checked or the new
+  `middleware::Private` marker are never cached. As in goichi (Go) v0.17 and
+  v0.22.
 
 ### Security
 
@@ -41,6 +47,7 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Changed
 
+- `Jwt` marks the responses it let through `Private`.
 - `Context::body` keeps the body once read, so middleware that reads it (as
   `Webhook` does) leaves it for the handler. `into_request` still fails once
   the body was read.
