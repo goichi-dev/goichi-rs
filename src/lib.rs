@@ -39,6 +39,7 @@ pub mod middleware;
 mod mount;
 #[cfg(feature = "mqtt")]
 pub mod mqtt;
+mod path;
 #[cfg(feature = "proxy")]
 pub mod proxy;
 mod redirect;

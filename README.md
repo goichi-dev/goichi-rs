@@ -22,6 +22,10 @@ already trusts. goichi-rs adds the layer on top.
 - By default a trailing slash is ignored and literal segments match without
   regard to ASCII case. Parameter values keep their original casing and are
   percent-decoded.
+- The path is normalized before routing: encoded unreserved characters and
+  `%2F` are decoded, `.` and `..` segments resolved and empty segments
+  dropped. Routes, middleware and a proxied upstream see the same path, so
+  `/api/%61dmin` or `/api/x/../admin` meet the rules written for `/api/admin`.
 - Correct HTTP by default: automatic `OPTIONS`, `405` with an `Allow` header,
   and `HEAD` served from the matching `GET`.
 - Secure by default: a panicking handler returns `500` and the server keeps
@@ -501,7 +505,10 @@ app.graphql("/graphql", Schema::new(Query, EmptyMutation, EmptySubscription));
 ```
 
 `POST /graphql` runs behind the middleware like any route; `GET /graphql`
-opens the GraphiQL explorer. See [`examples/graphql.rs`](examples/graphql.rs).
+opens the GraphiQL explorer. A query of more than 10 000 tokens or 1000
+fields is refused before it is parsed or validated, so a large query cannot
+hold a worker for seconds; set depth and complexity limits on the schema
+(`limit_depth`, `limit_complexity`). See [`examples/graphql.rs`](examples/graphql.rs).
 
 ## Reverse proxy
 

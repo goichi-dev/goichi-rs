@@ -414,3 +414,28 @@ fn a_taken_port_is_an_error_from_start() {
         .unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse, "{err}");
 }
+
+#[tokio::test]
+async fn a_handler_that_panics_does_not_end_its_subscription() {
+    let port = free_port();
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    let broker =
+        Mqtt::new(&format!("127.0.0.1:{port}")).subscribe("jobs/#", move |_topic, payload| {
+            let seen_tx = seen_tx.clone();
+            async move {
+                assert_ne!(&payload[..], b"boom", "handler failed on purpose");
+                let _ = seen_tx.send(String::from_utf8_lossy(&payload).into_owned());
+            }
+        });
+    let publisher = broker.publisher();
+    broker.start().unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    publisher.publish("jobs/a", "boom");
+    publisher.publish("jobs/a", "after");
+    let got = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await;
+    assert_eq!(
+        got.ok().flatten().as_deref(),
+        Some("after"),
+        "a panic in one call ended the subscription"
+    );
+}

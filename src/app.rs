@@ -788,6 +788,10 @@ impl Server {
     }
 
     async fn handle(&self, req: Request<Incoming>) -> Response {
+        let mut req = req;
+        if let Some(uri) = crate::path::normalize(req.uri()) {
+            *req.uri_mut() = uri;
+        }
         let grpc = req
             .headers()
             .get(CONTENT_TYPE)

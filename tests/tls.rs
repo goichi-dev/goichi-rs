@@ -466,7 +466,7 @@ async fn https_redirect_keeps_path_and_checks_the_host() {
         "https://example.com:8443/a/b?x=1&y=2"
     );
     let res = app.test(req("[::1]", "//evil.com/x")).await.unwrap();
-    assert_eq!(res.headers()["location"], "https://[::1]:8443//evil.com/x");
+    assert_eq!(res.headers()["location"], "https://[::1]:8443/evil.com/x");
     for bad in ["evil.com@good.com", "good.com:x", "a b"] {
         let res = app.test(req(bad, "/")).await.unwrap();
         assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad}");
