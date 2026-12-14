@@ -35,8 +35,9 @@
 //!
 //! The stores take any async connection that can be cloned: a
 //! [`ConnectionManager`](redis::aio::ConnectionManager), which reconnects by
-//! itself, a [`MultiplexedConnection`](redis::aio::MultiplexedConnection), or
-//! a cluster connection with the `redis` crate's `cluster-async` feature.
+//! itself, a [`MultiplexedConnection`](redis::aio::MultiplexedConnection),
+//! which does not, or a cluster connection with the `redis` crate's
+//! `cluster-async` feature.
 //! Every key is used alone, so each command reaches one slot of a cluster.
 
 pub mod cache;
@@ -49,6 +50,32 @@ use std::time::Duration;
 
 pub use redis;
 
+const MAX_MILLIS: u64 = i64::MAX as u64 / 2;
+
 fn millis(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX).max(1)
+    u64::try_from(d.as_millis())
+        .unwrap_or(MAX_MILLIS)
+        .clamp(1, MAX_MILLIS)
+}
+
+fn millis_up(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos().div_ceil(1_000_000))
+        .unwrap_or(MAX_MILLIS)
+        .clamp(1, MAX_MILLIS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn millis_stay_within_what_redis_accepts() {
+        assert_eq!(millis(Duration::ZERO), 1);
+        assert_eq!(millis(Duration::from_micros(1500)), 1);
+        assert_eq!(millis_up(Duration::from_micros(1500)), 2);
+        assert_eq!(millis(Duration::from_secs(60)), 60_000);
+        assert_eq!(millis(Duration::MAX), MAX_MILLIS);
+        assert_eq!(millis_up(Duration::MAX), MAX_MILLIS);
+        assert!(MAX_MILLIS < i64::MAX as u64);
+    }
 }

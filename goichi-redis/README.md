@@ -73,10 +73,15 @@ command uses one key, so it reaches one slot of a cluster. The pub/sub
 node, since Redis passes a `PUBLISH` to the subscribers of every node. The
 `redis` crate is re-exported as `goichi_redis::redis`.
 
-Give each app that shares a Redis database its own prefixes with `prefix`.
-While Redis fails or is slow, goichi keeps going: `RateLimit` counts in each
-instance alone, `Cache` runs uncached, `Idempotency` answers `503` and
-`Sessions` answers `500`.
+Give each app that shares a Redis database its own prefixes with `prefix`,
+none the start of another. While Redis fails or is slow, `RateLimit` counts
+in each instance alone, `Cache` runs uncached and `Idempotency` answers `503`,
+each after its `store_timeout`. `Sessions` has no timeout of its own: a request
+with a session cookie waits for the connection (with a `ConnectionManager`,
+until it gives up reconnecting) and then gets `500`.
+
+`goichi-redis` 0.0.x works with one goichi version only, the one in its
+`Cargo.toml`: use the pair released together.
 
 Whatever can write to this Redis can forge sessions, cached answers and
 idempotent replays: give the app a Redis or database of its own, with a
@@ -84,7 +89,9 @@ password, out of reach of clients.
 
 ## Tests
 
-The integration tests need a Redis and are skipped without one:
+The integration tests need a Redis and are skipped without one. Give them an
+empty Redis of their own: they list keys and disconnect every pub/sub client
+of that server (`CLIENT KILL TYPE pubsub`).
 
 ```bash
 GOICHI_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p goichi-redis

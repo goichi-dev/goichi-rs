@@ -156,3 +156,41 @@ async fn a_dropped_connection_is_reported_and_restored() {
     a.close().await;
     b.close().await;
 }
+
+async fn silent_server() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    format!("redis://{addr}/")
+}
+
+#[tokio::test]
+async fn a_server_that_never_answers_is_reported_not_waited_on() {
+    let client = redis::Client::open(silent_server().await).unwrap();
+    let errors = Arc::new(AtomicUsize::new(0));
+    let hub = hub(&client, "pubsub:", Some(errors.clone()));
+    let started = std::time::Instant::now();
+    let published = hub.publish("t", "x").await;
+    assert!(published.is_err());
+    assert!(
+        started.elapsed() < Duration::from_secs(7),
+        "{:?}",
+        started.elapsed()
+    );
+    for _ in 0..40 {
+        if errors.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        errors.load(Ordering::SeqCst) > 0,
+        "a stuck subscription was not reported"
+    );
+    hub.close().await;
+}

@@ -2,7 +2,7 @@ name: Publish
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'goichi-redis-v*']
 
 permissions:
   contents: read
@@ -18,6 +18,18 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    services:
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
+    env:
+      GOICHI_REDIS_URL: redis://127.0.0.1:6379/
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,17 +40,24 @@ jobs:
           toolchain: stable
 
       - name: tag matches Cargo.toml
+        id: crate
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "goichi") | .version')
-          if [ "v$version" != "$TAG" ]; then
-            echo "tag $TAG does not match Cargo.toml version $version"
+          case "$TAG" in
+            goichi-redis-v*) package=goichi-redis; want=${TAG#goichi-redis-v} ;;
+            v*) package=goichi; want=${TAG#v} ;;
+            *) echo "unknown tag $TAG"; exit 1 ;;
+          esac
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r --arg p "$package" '.packages[] | select(.name == $p) | .version')
+          if [ "$version" != "$want" ]; then
+            echo "tag $TAG does not match $package version $version"
             exit 1
           fi
+          echo "package=$package" >> "$GITHUB_OUTPUT"
 
       - name: test
-        run: cargo test --all-features --locked
+        run: cargo test --workspace --all-features --locked
 
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
@@ -46,4 +65,5 @@ jobs:
       - name: publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --locked
+          PACKAGE: ${{ steps.crate.outputs.package }}
+        run: cargo publish -p "$PACKAGE" --locked
