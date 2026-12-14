@@ -46,6 +46,9 @@ already trusts. goichi-rs adds the layer on top.
   `Cache` (never answers of one user; memory or a shared store).
 - Server-side sessions (`goichi::session`) in a cookie with a 256-bit ID the
   server makes, never one a client plants.
+- Forms and file uploads (`goichi::upload`): `form_value` never reads the URL,
+  and `save_upload` stores a file under a random name after checking its
+  type from the content, never from the name the client sent.
 - Cookies with safe defaults, file serving and downloads that cannot leave
   their root, open-redirect-proof redirects, server-sent events, and
   `app.test` to run requests through the whole app without a port.
@@ -91,9 +94,8 @@ axum does not. It spent 7–17% less server CPU per request than goichi.
 
 ## Planned
 
-Catching up with goichi (Go) v0.17–v0.22, one at a time: file uploads, an
-outgoing HTTP client that refuses private addresses, pub/sub and Redis-backed
-rate limits.
+Catching up with goichi (Go) v0.17–v0.22, one at a time: an outgoing HTTP
+client that refuses private addresses, pub/sub and Redis-backed rate limits.
 
 ## Install
 
@@ -495,6 +497,44 @@ file; `If-Range` is compared by date). `download` adds a `Content-Disposition`
 with the last path element of the filename in an ASCII form and an RFC 5987
 UTF-8 form. Serve user uploads with `download`: inline, an uploaded HTML or
 SVG file would run as a page of your site.
+
+## Forms and uploads
+
+```rust
+use goichi::upload::UploadRules;
+
+app.post("/avatar", |mut c: Context| async move {
+    let title = c.form_value("title").await?.unwrap_or_default();
+    let file = c
+        .form_file("avatar")
+        .await?
+        .ok_or_else(|| Error::bad_request("avatar is required"))?;
+    let rules = UploadRules {
+        types: vec!["image/png".into(), "image/jpeg".into()],
+        ..UploadRules::default()           // max_size 10 MiB
+    };
+    let name = c.save_upload(&file, "./uploads", &rules).await?;
+    c.json(&serde_json::json!({ "title": title, "file": name }))
+});
+```
+
+`form`, `form_value` and `form_file` read `multipart/form-data` and
+`application/x-www-form-urlencoded` bodies, never the URL query, so a link
+cannot fill in for a form field. The whole body is read first and is capped by
+`Config::body_limit` (4 MiB by default): raise it for larger uploads.
+
+`save_upload` never uses the client's file name. It names the file with 128
+random bits and an extension from the detected type (`.png`, `.jpg`, `.pdf`,
+..., `.bin` when there is none), so a name cannot leave the directory,
+overwrite a file or choose an executable extension. The type comes from the
+first 512 bytes, by the same algorithm as Go's `http.DetectContentType`
+(`upload::detect_content_type`), never from the name or the `Content-Type` the
+client sent; nothing is accepted while `types` is empty. The file is created
+new, never over an existing file or link, with mode `0600` on Unix. A file
+over `max_size` is a `413` `upload too large`, a type not allowed a `415`
+`upload type not allowed`, and nothing is left behind on any error. SVG,
+HTML and office documents are not recognised types: an uploaded SVG or HTML
+file served inline would run as a page of your site.
 
 ## Redirects
 
