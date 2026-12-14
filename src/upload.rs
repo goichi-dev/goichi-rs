@@ -24,10 +24,13 @@
 //! A form is read from the request body only, never from the URL, so a link
 //! cannot fill in for a form field. The whole body is read first, so it is
 //! capped by `Config::body_limit` (4 MiB by default): raise it for larger
-//! uploads.
+//! uploads. A form of more than 10 000 urlencoded fields or 1000 multipart
+//! parts fails with `400`.
 
 use std::convert::Infallible;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use hyper::StatusCode;
@@ -36,6 +39,8 @@ use crate::{Error, Result};
 
 const DEFAULT_MAX: u64 = 10 << 20;
 const SNIFF_LEN: usize = 512;
+const MAX_FIELDS: usize = 10_000;
+const MAX_PARTS: usize = 1_000;
 
 const UPLOAD_EXT: &[(&str, &str)] = &[
     ("image/png", ".png"),
@@ -143,7 +148,7 @@ pub(crate) async fn parse(content_type: Option<&str>, body: Bytes) -> Result<For
         return Ok(Form::default());
     };
     if has_media_type(content_type, "application/x-www-form-urlencoded") {
-        return Ok(parse_urlencoded(&body));
+        return parse_urlencoded(&body);
     }
     if !has_media_type(content_type, "multipart/form-data") {
         return Ok(Form::default());
@@ -153,12 +158,17 @@ pub(crate) async fn parse(content_type: Option<&str>, body: Bytes) -> Result<For
     let stream = futures_util::stream::once(async move { Ok::<Bytes, Infallible>(body) });
     let mut multipart = multer::Multipart::new(stream, boundary);
     let mut form = Form::default();
+    let mut parts = 0;
     loop {
         let field = match multipart.next_field().await {
             Ok(Some(field)) => field,
             Ok(None) => break,
             Err(_) => return Err(Error::bad_request("invalid form body")),
         };
+        parts += 1;
+        if parts > MAX_PARTS {
+            return Err(too_many_fields());
+        }
         let Some(name) = field.name().map(str::to_owned) else {
             continue;
         };
@@ -185,7 +195,14 @@ pub(crate) async fn parse(content_type: Option<&str>, body: Bytes) -> Result<For
     Ok(form)
 }
 
-fn parse_urlencoded(body: &[u8]) -> Form {
+fn too_many_fields() -> Error {
+    Error::bad_request("too many form fields")
+}
+
+fn parse_urlencoded(body: &[u8]) -> Result<Form> {
+    if body.iter().filter(|&&b| b == b'&').count() >= MAX_FIELDS {
+        return Err(too_many_fields());
+    }
     let text = String::from_utf8_lossy(body);
     let values = text
         .split('&')
@@ -198,10 +215,10 @@ fn parse_urlencoded(body: &[u8]) -> Form {
             )
         })
         .collect();
-    Form {
+    Ok(Form {
         values,
         files: Vec::new(),
-    }
+    })
 }
 
 fn has_media_type(content_type: &str, want: &str) -> bool {
@@ -240,24 +257,51 @@ pub(crate) async fn save(file: &FormFile, dir: &Path, rules: &UploadRules) -> Re
     name.push_str(ext);
 
     let path = dir.join(&name);
-    let mut options = tokio::fs::OpenOptions::new();
+    let abandoned = Arc::new(AtomicBool::new(false));
+    let mut guard = Abandon {
+        flag: abandoned.clone(),
+        path: Some(path.clone()),
+    };
+    let data = file.data.clone();
+    let written = tokio::task::spawn_blocking(move || {
+        let result = write_new(&path, &data);
+        if result.is_err() || abandoned.load(Ordering::SeqCst) {
+            let _ = std::fs::remove_file(&path);
+        }
+        result
+    })
+    .await;
+    guard.path = None;
+    match written {
+        Ok(Ok(())) => Ok(name),
+        Ok(Err(err)) => Err(err.into()),
+        Err(_) => Err(Error::internal("upload: write task failed")),
+    }
+}
+
+fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    options.mode(0o600);
-    let mut dst = options.open(&path).await?;
-    let written = async {
-        use tokio::io::AsyncWriteExt;
-        dst.write_all(&file.data).await?;
-        dst.flush().await?;
-        dst.sync_all().await
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut dst = options.open(path)?;
+    dst.write_all(data)?;
+    dst.sync_all()
+}
+
+struct Abandon {
+    flag: Arc<AtomicBool>,
+    path: Option<PathBuf>,
+}
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            self.flag.store(true, Ordering::SeqCst);
+            let _ = std::fs::remove_file(path);
+        }
     }
-    .await;
-    drop(dst);
-    if let Err(err) = written {
-        let _ = tokio::fs::remove_file(&path).await;
-        return Err(err.into());
-    }
-    Ok(name)
 }
 
 fn too_large() -> Error {
@@ -524,7 +568,7 @@ mod tests {
 
     #[test]
     fn urlencoded_form() {
-        let form = parse_urlencoded(b"a=1&b=x+y%21&a=2&&c");
+        let form = parse_urlencoded(b"a=1&b=x+y%21&a=2&&c").unwrap();
         assert_eq!(form.value("a"), Some("1"));
         assert_eq!(form.values("a").collect::<Vec<_>>(), ["1", "2"]);
         assert_eq!(form.value("b"), Some("x y!"));

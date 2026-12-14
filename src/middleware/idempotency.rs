@@ -314,26 +314,24 @@ impl Middleware for Idempotency {
             let fp = fingerprint(&c, &body);
             let token = new_token();
 
-            let reserved = tokio::time::timeout(
-                inner.store_timeout,
-                inner.store.reserve(key.clone(), token.clone(), inner.lock),
-            )
+            let reserved = super::call_store(inner.store_timeout, || {
+                inner.store.reserve(key.clone(), token.clone(), inner.lock)
+            })
             .await;
             let answer = match reserved {
-                Ok(Ok(Reserved::Held)) => None,
-                Ok(Ok(Reserved::Busy)) => {
+                Ok(Reserved::Held) => None,
+                Ok(Reserved::Busy) => {
                     return Ok(json_error(
                         StatusCode::CONFLICT,
                         "a request with this Idempotency-Key is in progress",
                     ));
                 }
-                Ok(Ok(Reserved::Answer(stored))) => match Answer::decode(&stored) {
+                Ok(Reserved::Answer(stored)) => match Answer::decode(&stored) {
                     Some(a) => Some(a),
                     None => return Ok(unavailable(Some("stored answer is malformed"))),
                 },
-                Ok(Err(err)) if err.is::<Full>() => return Ok(unavailable(None)),
-                Ok(Err(err)) => return Ok(unavailable(Some(&err.to_string()))),
-                Err(_) => return Ok(unavailable(Some("store timed out"))),
+                Err(err) if err.is::<Full>() => return Ok(unavailable(None)),
+                Err(err) => return Ok(unavailable(Some(&err.to_string()))),
             };
             if let Some(a) = answer {
                 if a.fingerprint != fp {
@@ -373,16 +371,14 @@ impl Middleware for Idempotency {
                 body,
             }
             .encode();
-            let saved = tokio::time::timeout(
-                inner.store_timeout,
-                inner.store.save(key, token, stored, inner.ttl),
-            )
+            let saved = super::call_store(inner.store_timeout, || {
+                inner.store.save(key, token, stored, inner.ttl)
+            })
             .await;
             match saved {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) if err.is::<Full>() => {}
-                Ok(Err(err)) => eprintln!("goichi: idempotency store: {err}"),
-                Err(_) => eprintln!("goichi: idempotency store: timed out"),
+                Ok(()) => {}
+                Err(err) if err.is::<Full>() => {}
+                Err(err) => log_store_error(&err.to_string()),
             }
             Ok(res)
         })
@@ -403,17 +399,13 @@ impl Drop for Release {
         let Some(store) = self.store.take() else {
             return;
         };
-        let release = store.release(
-            std::mem::take(&mut self.key),
-            std::mem::take(&mut self.token),
-        );
+        let key = std::mem::take(&mut self.key);
+        let token = std::mem::take(&mut self.token);
         let timeout = self.timeout;
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
-                match tokio::time::timeout(timeout, release).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(err)) => eprintln!("goichi: idempotency store: {err}"),
-                    Err(_) => eprintln!("goichi: idempotency store: timed out"),
+                if let Err(err) = super::call_store(timeout, || store.release(key, token)).await {
+                    log_store_error(&err.to_string());
                 }
             });
         }
@@ -427,9 +419,13 @@ fn header_bytes(headers: &HeaderMap, name: hyper::header::HeaderName) -> Vec<u8>
         .unwrap_or_default()
 }
 
+fn log_store_error(msg: &str) {
+    eprintln!("goichi: idempotency store: {}", msg.escape_debug());
+}
+
 fn unavailable(log: Option<&str>) -> Response {
     if let Some(msg) = log {
-        eprintln!("goichi: idempotency store: {}", msg.escape_debug());
+        log_store_error(msg);
     }
     let mut res = json_error(StatusCode::SERVICE_UNAVAILABLE, "try again later");
     res.headers_mut()

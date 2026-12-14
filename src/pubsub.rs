@@ -354,10 +354,14 @@ impl Inner {
                     data,
                 };
                 for shared in subs.values() {
-                    let sent = lock(&shared.tx)
+                    let mut tx = lock(&shared.tx);
+                    let sent = tx
                         .as_ref()
                         .is_some_and(|tx| tx.try_send(message.clone()).is_ok());
                     if !sent {
+                        if tx.take().is_some() {
+                            *lock(&shared.err) = Some(End::Slow);
+                        }
                         slow.push(shared.clone());
                     }
                 }
@@ -388,10 +392,12 @@ impl Inner {
 }
 
 fn end_locked(state: &mut State, shared: &Arc<Shared>, why: Option<End>) {
-    let Some(tx) = lock(&shared.tx).take() else {
-        return;
-    };
-    *lock(&shared.err) = why;
+    {
+        let mut tx = lock(&shared.tx);
+        if tx.take().is_some() {
+            *lock(&shared.err) = why;
+        }
+    }
     for topic in &shared.topics {
         if let Some(subs) = state.topics.get_mut(topic) {
             subs.remove(&shared.id);
@@ -400,7 +406,20 @@ fn end_locked(state: &mut State, shared: &Arc<Shared>, why: Option<End>) {
             }
         }
     }
-    drop(tx);
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        for subs in state.topics.values() {
+            for shared in subs.values() {
+                let mut tx = lock(&shared.tx);
+                if tx.take().is_some() {
+                    *lock(&shared.err) = Some(End::Closed);
+                }
+            }
+        }
+    }
 }
 
 async fn run(hub: Weak<Inner>, broker: Arc<dyn Broker>, mut stop: watch::Receiver<bool>) {
@@ -572,5 +591,35 @@ mod tests {
         assert!(matches!(hub.publish("t", "x").await, Err(Error::Closed)));
         assert!(matches!(hub.subscribe(["t"]), Err(Error::Closed)));
         hub.close().await;
+    }
+
+    #[tokio::test]
+    async fn dropping_the_last_hub_ends_subscriptions() {
+        let hub = Hub::new(Config::default());
+        let other = hub.clone();
+        let mut sub = hub.subscribe(["t"]).unwrap();
+        hub.publish("t", "kept").await.unwrap();
+        drop(hub);
+        other.publish("t", "still open").await.unwrap();
+        drop(other);
+        assert_eq!(sub.recv().await.unwrap().data, "kept");
+        assert_eq!(sub.recv().await.unwrap().data, "still open");
+        assert!(sub.recv().await.is_none());
+        assert!(matches!(sub.err(), Some(Error::Closed)));
+    }
+
+    #[tokio::test]
+    async fn a_slow_subscriber_misses_nothing_unknowingly() {
+        let hub = Hub::new(Config {
+            buffer: 1,
+            ..Config::default()
+        });
+        let mut sub = hub.subscribe(["t"]).unwrap();
+        hub.publish("t", "0").await.unwrap();
+        hub.publish("t", "1").await.unwrap();
+        assert_eq!(sub.recv().await.unwrap().data, "0");
+        hub.publish("t", "2").await.unwrap();
+        assert!(sub.recv().await.is_none());
+        assert!(matches!(sub.err(), Some(Error::Slow)));
     }
 }

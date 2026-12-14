@@ -342,6 +342,7 @@ impl CacheStore for SharedStore {
             let mode = *s.mode.lock().unwrap();
             match mode {
                 "down" => Err("connection refused".into()),
+                "panic" => panic!("store bug"),
                 "slow" => {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     Ok(None)
@@ -423,4 +424,15 @@ async fn a_store_that_is_down_slows_nothing() {
     get(addr, "/n").await;
     assert_eq!(get(addr, "/n").await.header("x-cache"), Some("HIT"));
     assert_eq!(runs(&n), 9);
+}
+
+#[tokio::test]
+async fn a_panicking_store_leaves_answers_uncached() {
+    let store = SharedStore::default();
+    *store.mode.lock().unwrap() = "panic";
+    let (addr, n) = app(Cache::new().store(store.clone())).await;
+    let r = get(addr, "/n").await;
+    assert_eq!((r.status, r.body.as_str()), (200, "run 1"));
+    assert_eq!(get(addr, "/n").await.body, "run 2");
+    assert_eq!(runs(&n), 2);
 }

@@ -467,7 +467,10 @@ fn valid_id(id: &str) -> bool {
 
 /// Keeps sessions in this process. They are lost on restart and not shared
 /// between instances; use a shared store for more than one. Expired sessions
-/// are removed a few at a time as the store is used.
+/// are removed a few at a time as the store is used. There is no cap on how
+/// many it holds: where a route stores something for visitors who are not
+/// logged in, every request without a cookie adds one for the idle timeout,
+/// so put a rate limit in front of such routes or use a store with limits.
 #[derive(Clone, Default)]
 pub struct MemoryStore {
     inner: Arc<Mutex<Memory>>,

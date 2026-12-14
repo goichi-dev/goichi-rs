@@ -201,8 +201,9 @@ impl Request {
         Self::new(Method::POST, url)
     }
 
-    /// Adds a header. `Host`, `Content-Length` and the headers that steer the
-    /// connection are refused when the request is sent.
+    /// Adds a header; a name added twice is sent twice. `Host`,
+    /// `Content-Length` and the headers that steer the connection are refused
+    /// when the request is sent.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
@@ -558,7 +559,7 @@ fn prepare(req: Request) -> Result<Hop, Error> {
         let (Some(header_name), Some(header_value)) = (header_name, header_value) else {
             return Err(invalid(format!("the header {name:?} is malformed")));
         };
-        headers.insert(header_name, header_value);
+        headers.append(header_name, header_value);
     }
     if req.json && !headers.contains_key(header::CONTENT_TYPE) {
         headers.insert(
@@ -622,8 +623,8 @@ impl Hop {
             }
             let mut kept = HeaderMap::new();
             for name in [header::ACCEPT, header::ACCEPT_LANGUAGE, header::USER_AGENT] {
-                if let Some(v) = next.headers.get(&name) {
-                    kept.insert(name, v.clone());
+                for v in next.headers.get_all(&name) {
+                    kept.append(name.clone(), v.clone());
                 }
             }
             next.headers = kept;
@@ -675,6 +676,7 @@ mod tests {
             Request::post("https://a.example/x")
                 .header("Authorization", "Bearer t")
                 .header("Accept", "application/json")
+                .header("Accept", "text/plain")
                 .header("Content-Type", "text/plain")
                 .body("data"),
         )
@@ -694,7 +696,7 @@ mod tests {
             .follow(StatusCode::FOUND, "https://B.example/z")
             .unwrap();
         assert!(!other.headers.contains_key("authorization"));
-        assert!(other.headers.contains_key("accept"));
+        assert_eq!(other.headers.get_all("accept").iter().count(), 2);
         let port = hop
             .follow(StatusCode::FOUND, "https://a.example:8443/")
             .unwrap();

@@ -18,6 +18,12 @@ use crate::{Body, Error, Response, Result, RouteInfo};
 const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
 
+#[cfg(feature = "proxy")]
+pub(crate) enum RequestBody {
+    Incoming(Incoming),
+    Read(Bytes),
+}
+
 /// The request a handler receives, plus helpers to build its response.
 pub struct Context {
     parts: Parts,
@@ -70,12 +76,22 @@ impl Context {
     /// Turns the context back into the request it came from, for handing
     /// to another service. Values set with `set` are in its extensions.
     /// Fails when the body has already been read, also by middleware such as
-    /// `Webhook`.
+    /// `Webhook`, `Idempotency` or `Cache` (for methods other than `GET` and
+    /// `HEAD`).
     pub fn into_request(self) -> Result<Request<Incoming>> {
         let body = self
             .body
             .ok_or_else(|| Error::internal("request body already read"))?;
         Ok(Request::from_parts(self.parts, body))
+    }
+
+    #[cfg(feature = "proxy")]
+    pub(crate) fn into_request_any(self) -> Request<RequestBody> {
+        let body = match (self.body, self.read) {
+            (Some(body), _) => RequestBody::Incoming(body),
+            (None, read) => RequestBody::Read(read.unwrap_or_default()),
+        };
+        Request::from_parts(self.parts, body)
     }
 
     pub(crate) fn take_upgrade(&mut self) -> Option<hyper::upgrade::OnUpgrade> {

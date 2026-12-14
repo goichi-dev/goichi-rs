@@ -540,15 +540,11 @@ impl Remote {
         if self.resting(now) {
             return None;
         }
-        match tokio::time::timeout(timeout, store.get(key.to_owned())).await {
-            Ok(Ok(Some(raw))) => Entry::decode(&raw, now + Duration::from_secs(1)),
-            Ok(Ok(None)) => None,
-            Ok(Err(err)) => {
+        match super::call_store(timeout, || store.get(key.to_owned())).await {
+            Ok(Some(raw)) => Entry::decode(&raw, now + Duration::from_secs(1)),
+            Ok(None) => None,
+            Err(err) => {
                 self.failed(now, &err.to_string());
-                None
-            }
-            Err(_) => {
-                self.failed(now, "timed out");
                 None
             }
         }
@@ -566,10 +562,8 @@ impl Remote {
         if self.resting(now) {
             return;
         }
-        match tokio::time::timeout(timeout, store.set(key, value, ttl)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => self.failed(now, &err.to_string()),
-            Err(_) => self.failed(now, "timed out"),
+        if let Err(err) = super::call_store(timeout, || store.set(key, value, ttl)).await {
+            self.failed(now, &err.to_string());
         }
     }
 }
