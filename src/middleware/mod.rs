@@ -23,3 +23,26 @@ pub use ratelimit::{RateLimit, RateLimitStore};
 pub use request_id::{RequestId, RequestIdValue};
 pub use timeout::Timeout;
 pub use webhook::{Webhook, WebhookScheme};
+
+use std::panic::AssertUnwindSafe;
+use std::time::Duration;
+
+use futures_util::FutureExt;
+
+use crate::{BoxError, BoxFuture};
+
+/// Calls a store with a time limit, turning a timeout or a panic into an
+/// error, so a broken store never takes the request down with it.
+pub(crate) async fn call_store<T>(
+    timeout: Duration,
+    call: impl FnOnce() -> BoxFuture<std::result::Result<T, BoxError>>,
+) -> std::result::Result<T, BoxError> {
+    let Ok(future) = std::panic::catch_unwind(AssertUnwindSafe(call)) else {
+        return Err("store panicked".into());
+    };
+    match tokio::time::timeout(timeout, AssertUnwindSafe(future).catch_unwind()).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("store panicked".into()),
+        Err(_) => Err("timed out".into()),
+    }
+}

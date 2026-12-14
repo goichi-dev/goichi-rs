@@ -193,10 +193,14 @@ where
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
             if err.message() != SseError::Closed.to_string() {
-                eprintln!("goichi: event stream error: {label}: {err}");
+                eprintln!(
+                    "goichi: event stream error: {}: {}",
+                    label.escape_debug(),
+                    err.to_string().escape_debug()
+                );
             }
         }
-        Err(_) => eprintln!("goichi: event stream panicked: {label}"),
+        Err(_) => eprintln!("goichi: event stream panicked: {}", label.escape_debug()),
     }
 }
 

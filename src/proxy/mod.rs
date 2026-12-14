@@ -26,6 +26,7 @@ pub use balance::{Balance, HealthCheck, Target};
 pub use tcp::{TcpProxy, TcpProxyBuilder};
 
 use crate::chain::BoxHandler;
+use crate::context::RequestBody;
 use crate::forwarded::{Cidr, canonical, client_ip, is_trusted};
 use crate::{Body, BoxFuture, Context, Error, Response, Result};
 
@@ -178,8 +179,12 @@ impl Proxy {
         let path = self.rewrite(c.path());
         let query = c.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
 
-        let mut req = c.into_request()?;
-        let retryable = hyper::body::Body::is_end_stream(req.body()) && !upgrade;
+        let mut req = c.into_request_any();
+        let retryable = !upgrade
+            && match req.body() {
+                RequestBody::Incoming(body) => hyper::body::Body::is_end_stream(body),
+                RequestBody::Read(_) => true,
+            };
         let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
         let (mut parts, body) = req.into_parts();
         prepare_headers(&mut parts.headers, upgrade, &forwarded, host.as_deref());
@@ -202,13 +207,13 @@ impl Proxy {
                 .parse()
                 .map_err(|_| Error::new(StatusCode::BAD_GATEWAY, "invalid upstream uri"))?;
 
-            let out_body = if retryable {
-                Body::empty()
-            } else {
-                match incoming.take() {
-                    Some(body) => Body::new(body),
-                    None => break,
-                }
+            let out_body = match &incoming {
+                Some(RequestBody::Read(bytes)) => Body::from(bytes.clone()),
+                _ if retryable => Body::empty(),
+                _ => match incoming.take() {
+                    Some(RequestBody::Incoming(body)) => Body::new(body),
+                    _ => break,
+                },
             };
             let mut out = Request::new(out_body);
             *out.method_mut() = parts.method.clone();

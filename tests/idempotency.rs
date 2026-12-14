@@ -499,12 +499,16 @@ async fn a_new_multipart_boundary_is_the_same_request() {
 
 struct BrokenStore {
     slow: bool,
+    panic: bool,
 }
 
 impl IdempotencyStore for BrokenStore {
     fn reserve(&self, _: String, _: String, _: Duration) -> BoxFuture<Result<Reserved, BoxError>> {
-        let slow = self.slow;
+        let (slow, panic) = (self.slow, self.panic);
         Box::pin(async move {
+            if panic {
+                panic!("store bug");
+            }
             if slow {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
@@ -521,9 +525,9 @@ impl IdempotencyStore for BrokenStore {
 
 #[tokio::test]
 async fn a_failing_store_means_503_not_an_unprotected_run() {
-    for slow in [false, true] {
+    for (slow, panic) in [(false, false), (true, false), (false, true)] {
         let idem = Idempotency::new()
-            .store(BrokenStore { slow })
+            .store(BrokenStore { slow, panic })
             .store_timeout(Duration::from_millis(200));
         let (addr, n) = app(idem).await;
         let t0 = std::time::Instant::now();
