@@ -54,6 +54,11 @@ jobs:
       - name: build (all features)
         run: cargo build --workspace --all-targets --all-features --locked
 
+      - name: Pebble for the autotls test
+        run: |
+          GOBIN="$RUNNER_TEMP/pebble" GOFLAGS= go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.10.3 github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.10.3
+          echo "GOICHI_PEBBLE_DIR=$RUNNER_TEMP/pebble" >> "$GITHUB_ENV"
+
       - name: test
         run: cargo test --workspace --all-features --locked
 

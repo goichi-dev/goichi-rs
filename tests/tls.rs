@@ -211,6 +211,40 @@ async fn serves_http1_and_http2_through_alpn() {
 }
 
 #[tokio::test]
+async fn acme_tls_alpn_connections_get_no_http() {
+    let mut server = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from_pem_slice(CERT).unwrap()],
+        PrivateKeyDer::from_pem_slice(KEY).unwrap(),
+    )
+    .unwrap();
+    server.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec(), b"acme-tls/1".to_vec()];
+    let addr = start_tls(app(), TlsConfig::from_rustls(server)).await;
+
+    let mut stream = connect(addr, &[b"acme-tls/1"]).await;
+    assert_eq!(stream.get_ref().1.alpn_protocol(), Some(&b"acme-tls/1"[..]));
+    let _ = stream
+        .write_all(b"GET /info HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await;
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out))
+        .await
+        .expect("an acme-tls/1 connection must be closed");
+    assert!(
+        out.is_empty(),
+        "an acme-tls/1 connection must not be served HTTP"
+    );
+
+    let res = get_h1(connect(addr, &[b"http/1.1"]).await, "/info").await;
+    assert_eq!(res.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn hsts_can_be_turned_off() {
     let addr = start_tls(app(), tls().hsts(None)).await;
     let res = get_h1(connect(addr, &[b"http/1.1"]).await, "/info").await;

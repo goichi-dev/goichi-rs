@@ -84,7 +84,8 @@ already trusts. goichi-rs adds the layer on top.
 - HTTPS (feature `tls`): `app.listen_tls(":443", TlsConfig::from_pem_files(..)?)`
   with rustls, HTTP/2 and HTTP/1.1 through ALPN, TLS 1.2+ only, a handshake
   timeout, optional client certificates, HSTS on TLS responses, and
-  `App::https_redirect` for the plain port.
+  `App::https_redirect` for the plain port. Feature `autotls` gets and renews
+  certificates from Let's Encrypt.
 - Connection limits on by default: read, write and idle timeouts (goichi's
   60 s / 60 s / 120 s) against slowloris and stalled clients, and at most
   10 000 connections at once.
@@ -614,6 +615,42 @@ tokio::try_join!(
 Building the `tls` feature compiles `aws-lc-sys`, which needs a C compiler (on
 Windows with the GNU toolchain, a working MinGW `gcc` on `PATH`). See
 [`examples/tls.rs`](examples/tls.rs).
+
+### Certificates from Let's Encrypt
+
+The `autotls` feature gets certificates from Let's Encrypt or another ACME CA
+and renews them, as goichi (Go)'s `autotls` module:
+
+```rust
+use goichi::autotls::AutoTls;
+
+let certs = AutoTls::builder(["example.com", "www.example.com"])
+    .cache_dir("/var/lib/myapp/certs")
+    .email("ops@example.com")
+    .accept_tos(true) // the CA's terms of service
+    .build()?;
+let port80 = certs.clone();
+tokio::spawn(async move { port80.listen_http(":80").await }); // optional: HTTP-01, http -> https
+app.listen_tls(":443", certs.tls_config()).await?;
+```
+
+- Certificates are obtained in the background from the first `tls_config`
+  call and renewed 30 days (`renew_before`) before they expire. A handshake
+  never waits for the CA: a name without a certificate yet fails at once.
+  `certs.obtain().await` waits until every name has one, or returns the error.
+- Only the names given to `builder` are sent to the CA, one request per name
+  at a time; after a failed request the next waits from a minute, doubling up
+  to an hour, so a broken setup cannot spend the CA's rate limits. Names are
+  checked as the CA will (no IPs, wildcards or dotless names; write
+  internationalized names as `xn--`).
+- The CA proves each name over port 443 itself (TLS-ALPN-01), so port 80 may
+  stay closed. While `listen_http` runs, names are proven over port 80
+  (HTTP-01) and other requests for the listed names get `301` to https; any
+  other host gets `404`.
+- Certificates are ECDSA P-256, kept with the account key in `cache_dir`
+  (required, files `0600`). `directory_url` must be https; try new settings
+  against `autotls::LETS_ENCRYPT_STAGING` first. Built on
+  [`instant-acme`](https://crates.io/crates/instant-acme) and `rcgen`.
 
 ## Pub/sub
 

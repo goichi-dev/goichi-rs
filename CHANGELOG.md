@@ -13,6 +13,15 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - Redis stores in a crate of their own, [`goichi-redis`](goichi-redis), with
   its own changelog: rate-limit, session, cache and Idempotency-Key stores
   and a pub/sub broker, sharing Redis with goichi (Go)'s Redis modules.
+- Feature `autotls`: `autotls::AutoTls` gets certificates from Let's Encrypt
+  or another ACME CA and renews them, over TLS-ALPN-01 on the TLS port or
+  HTTP-01 with `listen_http`, as goichi (Go)'s `autotls` module. Certificates
+  are obtained in the background, never during a handshake; only the listed
+  names are sent to the CA, one request per name at a time, with a backoff
+  from a minute up to an hour after a failure. ECDSA P-256, kept in the
+  required `cache_dir`.
+- TLS connections that negotiated `acme-tls/1` are closed after the
+  handshake instead of being served HTTP.
 
 ## [0.0.10] - 2026-12-14
 
