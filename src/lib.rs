@@ -24,6 +24,8 @@
 
 mod app;
 mod apptest;
+#[cfg(feature = "autotls")]
+pub mod autotls;
 mod body;
 mod chain;
 mod conn;

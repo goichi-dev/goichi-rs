@@ -254,6 +254,9 @@ pub(crate) mod config {
                 }
             };
             let conn = stream.get_ref().1;
+            if conn.alpn_protocol() == Some(b"acme-tls/1") {
+                return None;
+            }
             let info = TlsInfo {
                 alpn: conn
                     .alpn_protocol()
