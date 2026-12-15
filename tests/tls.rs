@@ -264,7 +264,7 @@ async fn reads_pem_files() {
 
 #[tokio::test]
 async fn stalled_handshakes_time_out_without_blocking_others() {
-    let addr = start_tls(app(), tls().handshake_timeout(Duration::from_millis(300))).await;
+    let addr = start_tls(app(), tls().handshake_timeout(Duration::from_secs(1))).await;
 
     let mut silent = TcpStream::connect(addr).await.unwrap();
     let mut partial = TcpStream::connect(addr).await.unwrap();
@@ -276,16 +276,27 @@ async fn stalled_handshakes_time_out_without_blocking_others() {
     let started = Instant::now();
     let res = get_h1(connect(addr, &[b"http/1.1"]).await, "/info").await;
     assert_eq!(res.status, StatusCode::OK);
-    assert!(started.elapsed() < Duration::from_millis(250));
+    let answered = started.elapsed();
 
     for stream in [&mut silent, &mut partial] {
         let mut buf = [0u8; 64];
-        let closed = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf))
+        let still_open = tokio::time::timeout(Duration::from_millis(1), stream.read(&mut buf))
+            .await
+            .is_err();
+        assert!(
+            still_open,
+            "answered after {answered:?}, only once a stalled handshake was dropped"
+        );
+    }
+
+    for stream in [&mut silent, &mut partial] {
+        let mut buf = [0u8; 64];
+        let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
             .await
             .expect("stalled handshake was not dropped");
         assert!(matches!(closed, Ok(0) | Err(_)), "{closed:?}");
     }
-    assert!(started.elapsed() >= Duration::from_millis(250));
+    assert!(started.elapsed() >= Duration::from_secs(1));
 }
 
 #[tokio::test]

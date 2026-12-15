@@ -1,6 +1,7 @@
 mod common;
 
 use std::io::Read;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -676,10 +677,26 @@ fn slow_app(root: std::path::PathBuf) -> App {
     app
 }
 
+async fn ping(addr: SocketAddr) -> Duration {
+    let started = Instant::now();
+    assert_eq!(send(addr, "GET", "/ping", &[]).await.body, "pong");
+    started.elapsed()
+}
+
+fn median(mut times: Vec<Duration>) -> Duration {
+    times.sort();
+    times[times.len() / 2]
+}
+
 #[tokio::test]
 async fn runtime_stays_responsive_while_a_file_is_compressed() {
     let dir = slow_file("responsive", 1_500_000);
     let addr = start(slow_app(dir.0.clone())).await;
+    let mut idle = Vec::new();
+    for _ in 0..20 {
+        idle.push(ping(addr).await);
+    }
+    let idle = median(idle);
 
     let download = tokio::spawn(async move {
         let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -695,23 +712,27 @@ async fn runtime_stays_responsive_while_a_file_is_compressed() {
     });
 
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let mut worst = Duration::ZERO;
-    let mut pings = 0;
+    let mut during = Vec::new();
     while !download.is_finished() {
-        let started = Instant::now();
-        assert_eq!(send(addr, "GET", "/ping", &[]).await.body, "pong");
-        worst = worst.max(started.elapsed());
-        pings += 1;
+        during.push(ping(addr).await);
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     let received = download.await.unwrap();
-    eprintln!("pings {pings}, worst ping {worst:?}, gzip bytes {received}");
+    let pings = during.len();
+    let worst = during.iter().max().copied().unwrap_or_default();
+    let busy = median(during);
+    eprintln!(
+        "pings {pings}, idle median {idle:?}, median {busy:?}, worst {worst:?}, gzip bytes {received}"
+    );
     assert!(received > 1000);
     assert!(
         pings >= 5,
         "only {pings} pings answered during the download"
     );
-    assert!(worst < Duration::from_millis(50), "worst ping {worst:?}");
+    assert!(
+        busy < idle * 5 + Duration::from_millis(2),
+        "median ping {busy:?} during the download, {idle:?} before it"
+    );
 }
 
 #[tokio::test]
