@@ -18,7 +18,7 @@ exclude = [".github/", ".claude/", "goichi-redis/"]
 async-graphql = { version = "7.2.1", default-features = false, optional = true, features = ["graphiql"] }
 base64 = "0.23.1"
 bytes = "1.12.2"
-connectrpc = { version = "0.9.1", default-features = false, features = ["gzip", "json"], optional = true }
+connectrpc = { version = "0.10.0", default-features = false, features = ["gzip", "json"], optional = true }
 flate2 = "1.1.11"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 getrandom = "0.4.3"
