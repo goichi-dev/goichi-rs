@@ -957,7 +957,7 @@ code with `connectrpc-build`:
 
 ```toml
 goichi = { version = "0.0.10", features = ["connect"] }
-connectrpc = "0.9"
+connectrpc = "0.10"
 ```
 
 ```rust

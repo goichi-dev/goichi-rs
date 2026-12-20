@@ -95,7 +95,7 @@ pub const ECHO_SAY_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
 /// [`PreEncoded`](::connectrpc::PreEncoded) — see its `# Streaming
 /// example` doc.
 #[allow(clippy::type_complexity)]
-pub trait Echo: Send + Sync + 'static {
+pub trait Echo: ::std::marker::Send + ::std::marker::Sync + 'static {
     /// Handle the Say RPC.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
@@ -111,9 +111,9 @@ pub trait Echo: Send + Sync + 'static {
         request: ::connectrpc::ServiceRequest<'_, SayRequest>,
     ) -> impl ::std::future::Future<
         Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<SayReply> + Send + use<'a, Self>,
+            impl ::connectrpc::Encodable<SayReply> + ::std::marker::Send + use<'a, Self>,
         >,
-    > + Send;
+    > + ::std::marker::Send;
 }
 /// Extension trait for registering a service implementation with a Router.
 ///
@@ -207,7 +207,7 @@ impl<T: Echo> EchoServer<T> {
         Self { inner }
     }
 }
-impl<T> Clone for EchoServer<T> {
+impl<T> ::std::clone::Clone for EchoServer<T> {
     fn clone(&self) -> Self {
         Self {
             inner: ::std::sync::Arc::clone(&self.inner),
@@ -219,16 +219,16 @@ impl<T: Echo> ::connectrpc::Dispatcher for EchoServer<T> {
     fn lookup(
         &self,
         path: &str,
-    ) -> Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
+    ) -> ::std::option::Option<::connectrpc::dispatcher::codegen::MethodDescriptor> {
         let method = path.strip_prefix("echo.Echo/")?;
         match method {
             "Say" => {
-                Some(
+                ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(ECHO_SAY_SPEC),
                 )
             }
-            _ => None,
+            _ => ::std::option::Option::None,
         }
     }
     fn call_unary(
@@ -238,14 +238,14 @@ impl<T: Echo> ::connectrpc::Dispatcher for EchoServer<T> {
         request: ::connectrpc::Payload,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
-        let Some(method) = path.strip_prefix("echo.Echo/") else {
+        let ::std::option::Option::Some(method) = path.strip_prefix("echo.Echo/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
         };
         let _ = (&ctx, &request, &format);
         match method {
             "Say" => {
                 let svc = ::std::sync::Arc::clone(&self.inner);
-                Box::pin(async move {
+                ::std::boxed::Box::pin(async move {
                     let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
                         SayRequest,
                     >(request.encoded()?, format)?;
@@ -269,7 +269,7 @@ impl<T: Echo> ::connectrpc::Dispatcher for EchoServer<T> {
         request: ::buffa::bytes::Bytes,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
-        let Some(method) = path.strip_prefix("echo.Echo/") else {
+        let ::std::option::Option::Some(method) = path.strip_prefix("echo.Echo/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
         };
         let _ = (&ctx, &request, &format);
@@ -284,7 +284,7 @@ impl<T: Echo> ::connectrpc::Dispatcher for EchoServer<T> {
         requests: ::connectrpc::dispatcher::codegen::RequestStream,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::UnaryResult {
-        let Some(method) = path.strip_prefix("echo.Echo/") else {
+        let ::std::option::Option::Some(method) = path.strip_prefix("echo.Echo/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_unary(path);
         };
         let _ = (&ctx, &requests, &format);
@@ -299,7 +299,7 @@ impl<T: Echo> ::connectrpc::Dispatcher for EchoServer<T> {
         requests: ::connectrpc::dispatcher::codegen::RequestStream,
         format: ::connectrpc::CodecFormat,
     ) -> ::connectrpc::dispatcher::codegen::StreamingResult {
-        let Some(method) = path.strip_prefix("echo.Echo/") else {
+        let ::std::option::Option::Some(method) = path.strip_prefix("echo.Echo/") else {
             return ::connectrpc::dispatcher::codegen::unimplemented_streaming(path);
         };
         let _ = (&ctx, &requests, &format);
@@ -310,10 +310,14 @@ impl<T: Echo> ::connectrpc::Dispatcher for EchoServer<T> {
 }
 /// Client for this service.
 ///
-/// Generic over `T: ClientTransport`. For **gRPC** (HTTP/2), use
-/// `Http2Connection` — it has honest `poll_ready` and composes with
-/// `tower::balance` for multi-connection load balancing. For **Connect
-/// over HTTP/1.1** (or unknown protocol), use `HttpClient`.
+/// Generic over `T: ClientTransport` whose response body error type
+/// converts into `Box<dyn std::error::Error + Send + Sync>` (both built-in
+/// transports qualify; a function generic over this client must repeat that
+/// bound as `<T::ResponseBody as connectrpc::http_body::Body>::Error:
+/// Into<Box<dyn std::error::Error + Send + Sync>>`). For
+/// **gRPC** (HTTP/2), use `Http2Connection` — it has honest `poll_ready`
+/// and composes with `tower::balance` for multi-connection load balancing.
+/// For **Connect over HTTP/1.1** (or unknown protocol), use `HttpClient`.
 ///
 /// # Example (gRPC / HTTP/2)
 ///
@@ -373,7 +377,11 @@ pub struct EchoClient<T> {
 impl<T> EchoClient<T>
 where
     T: ::connectrpc::client::ClientTransport,
-    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::fmt::Display,
+    <T::ResponseBody as ::connectrpc::http_body::Body>::Error: ::std::convert::Into<
+        ::std::boxed::Box<
+            dyn ::std::error::Error + ::std::marker::Send + ::std::marker::Sync,
+        >,
+    >,
 {
     /// Create a new client with the given transport and configuration.
     pub fn new(transport: T, config: ::connectrpc::client::ClientConfig) -> Self {
@@ -391,7 +399,7 @@ where
     pub async fn say(
         &self,
         request: SayRequest,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::SayReplyView<'static>>,
         >,
@@ -405,7 +413,7 @@ where
         &self,
         request: SayRequest,
         options: ::connectrpc::client::CallOptions,
-    ) -> Result<
+    ) -> ::std::result::Result<
         ::connectrpc::client::UnaryResponse<
             ::buffa::view::OwnedView<__buffa::view::SayReplyView<'static>>,
         >,
