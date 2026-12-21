@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.11] - 2026-12-21
+
 ### Added
 
 - Redis stores in a crate of their own, [`goichi-redis`](goichi-redis), with
@@ -22,6 +24,11 @@ While the version is `0.0.x`, any release may contain breaking changes.
   required `cache_dir`.
 - TLS connections that negotiated `acme-tls/1` are closed after the
   handshake instead of being served HTTP.
+
+### Changed
+
+- Feature `connect` uses `connectrpc` 0.10: regenerate Connect code with
+  `connectrpc-build` 0.10 and depend on `connectrpc = "0.10"`.
 
 ## [0.0.10] - 2026-12-14
 
