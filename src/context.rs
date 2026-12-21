@@ -264,7 +264,9 @@ impl Context {
         crate::upload::save(file, dir.as_ref(), rules).await
     }
 
-    /// Starts a response with the given status.
+    /// Starts a response with the given status. A status outside 200-599
+    /// cannot be a final answer, so finishing the response fails with a `500`
+    /// and the message goes to the server log.
     pub fn status(&self, status: StatusCode) -> Reply {
         Reply { status }
     }
@@ -291,24 +293,37 @@ pub struct Reply {
 }
 
 impl Reply {
+    fn final_status(&self) -> Result<StatusCode> {
+        if (200..=599).contains(&self.status.as_u16()) {
+            Ok(self.status)
+        } else {
+            Err(Error::internal(format!(
+                "status {} is outside 200-599",
+                self.status.as_u16()
+            )))
+        }
+    }
+
     /// Finishes the response with a JSON body.
     pub fn json<T: Serialize + ?Sized>(self, value: &T) -> Result<Response> {
+        let status = self.final_status()?;
         let body = serde_json::to_vec(value)?;
-        Ok(with_body(self.status, JSON, body.into()))
+        Ok(with_body(status, JSON, body.into()))
     }
 
     /// Finishes the response with a plain-text body.
     pub fn text(self, body: impl Into<String>) -> Result<Response> {
-        Ok(with_body(self.status, TEXT, body.into().into()))
+        Ok(with_body(self.final_status()?, TEXT, body.into().into()))
     }
 
     /// Finishes the response with any body and content type, including a
     /// streaming `Body::new(..)`.
     pub fn body(self, content_type: &str, body: impl Into<Body>) -> Result<Response> {
+        let status = self.final_status()?;
         let content_type = HeaderValue::from_str(content_type)
             .map_err(|_| Error::internal("invalid content type"))?;
         let mut res = Response::new(body.into());
-        *res.status_mut() = self.status;
+        *res.status_mut() = status;
         res.headers_mut().insert(CONTENT_TYPE, content_type);
         Ok(res)
     }

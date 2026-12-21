@@ -8,6 +8,13 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- `Context::status` with a status outside 200-599 (a 1xx, or 600-999, which
+  `StatusCode` accepts) no longer reaches the client: `json`, `text` and
+  `body` fail with a `500` and the status in the server log, as goichi (Go)
+  does since its `Context.Status` fix.
+
 ## [0.0.11] - 2026-12-21
 
 ### Added
