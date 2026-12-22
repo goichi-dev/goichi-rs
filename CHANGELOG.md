@@ -14,6 +14,15 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `StatusCode` accepts) no longer reaches the client: `json`, `text` and
   `body` fail with a `500` and the status in the server log, as goichi (Go)
   does since its `Context.Status` fix.
+- A catch-all route matches an empty rest, as in goichi (Go) v0.24.0:
+  `/files/*path` answers `/files/` and, without `strict_slash`, also `/files`,
+  with `path` empty; `/*` answers `/`. A route of its own for that path still
+  wins.
+
+### Changed
+
+- The value of an unnamed catch-all, such as `/files/*`, is read with
+  `param("*")` instead of `param("")`, as in goichi (Go) v0.24.0.
 
 ## [0.0.11] - 2026-12-21
 
