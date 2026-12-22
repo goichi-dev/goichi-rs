@@ -3,7 +3,7 @@ members = [".", "goichi-redis"]
 
 [package]
 name = "goichi"
-version = "0.0.11"
+version = "0.0.12"
 edition = "2024"
 rust-version = "1.89"
 description = "Experimental batteries-included web framework on hyper and tokio, after the Go framework goichi"
