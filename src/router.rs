@@ -87,6 +87,7 @@ impl Router {
                 );
                 node = child;
             } else if let Some(name) = segment.strip_prefix('*') {
+                let name = if name.is_empty() { "*" } else { name };
                 assert!(
                     i == segments.len() - 1,
                     "route {path}: catch-all *{name} must be the last segment"
@@ -138,7 +139,17 @@ impl Router {
         params: &mut Params,
     ) -> Option<&'n Node> {
         let Some(segment) = remaining.and_then(|r| self.next(r)) else {
-            return (!node.handlers.is_empty()).then_some(node);
+            if !node.handlers.is_empty() {
+                return Some(node);
+            }
+            if (!self.strict_slash || std::ptr::eq(node, &self.root))
+                && let Some((name, child)) = &node.catch_all
+                && !child.handlers.is_empty()
+            {
+                params.push((name.clone(), String::new()));
+                return Some(child);
+            }
+            return None;
         };
 
         if let Ok(pos) = node
@@ -269,7 +280,34 @@ mod tests {
         assert_eq!(params(&r, "/files/a/b.txt"), p(&[("rest", "a/b.txt")]));
         assert_eq!(params(&r, "/"), p(&[]));
         assert!(r.find("/nope").is_none());
-        assert!(r.find("/files").is_none());
+    }
+
+    #[test]
+    fn catch_all_matches_an_empty_rest() {
+        let r = router(false, false);
+        assert_eq!(params(&r, "/files"), p(&[("rest", "")]));
+        assert_eq!(params(&r, "/files/"), p(&[("rest", "")]));
+        assert_eq!(params(&r, "/FILES//"), p(&[("rest", "")]));
+        let strict = router(true, false);
+        assert!(strict.find("/files").is_none());
+        assert_eq!(params(&strict, "/files/"), p(&[("rest", "")]));
+
+        for strict_slash in [false, true] {
+            let mut r = Router::new(strict_slash, false);
+            r.insert(Some(Method::GET), "/*", 0);
+            assert_eq!(params(&r, "/"), p(&[("*", "")]));
+            assert_eq!(params(&r, "/a/b"), p(&[("*", "a/b")]));
+            r.insert(Some(Method::GET), "/", 1);
+            assert_eq!(r.find("/").unwrap().handlers[0].1, 1);
+        }
+
+        let mut beside = Router::new(false, false);
+        beside.insert(Some(Method::GET), "/:name", 0);
+        beside.insert(Some(Method::GET), "/files/*path", 1);
+        beside.insert(Some(Method::GET), "/a/:x/*rest", 2);
+        assert_eq!(beside.find("/files").unwrap().handlers[0].1, 1);
+        assert_eq!(beside.find("/other").unwrap().handlers[0].1, 0);
+        assert_eq!(params(&beside, "/a/q"), p(&[("x", "q"), ("rest", "")]));
     }
 
     #[test]

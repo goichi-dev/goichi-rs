@@ -113,8 +113,11 @@ macro_rules! registration {
             /// Registers a handler for `method` on `path`.
             ///
             /// Paths support `:name` parameters and a trailing `*name`
-            /// catch-all. Static segments take priority over parameters,
-            /// which take priority over the catch-all.
+            /// catch-all, which also matches an empty rest (`/files/*name`
+            /// answers `/files/`, and `/files` unless `strict_slash`); an
+            /// unnamed `*` is read with `param("*")`. Static segments take
+            /// priority over parameters, which take priority over the
+            /// catch-all.
             ///
             /// # Panics
             ///
