@@ -18,6 +18,12 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `/files/*path` answers `/files/` and, without `strict_slash`, also `/files`,
   with `path` empty; `/*` answers `/`. A route of its own for that path still
   wins.
+- The proxy's `strip_prefix` is cut without regard to ASCII case when the
+  matched route starts with it, as the router matched it: `/Api/admin` on a
+  proxy at `/api` with `strip_prefix("/api")` reaches the upstream as `/admin`.
+  It was sent as `/Api/admin`. The prefix is also cut only at a segment
+  boundary: `/apiary` stays `/apiary` instead of becoming `/ary`. Parity with
+  goichi (Go) v0.24.1.
 
 ### Changed
 
