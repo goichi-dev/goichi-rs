@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.12] - 2026-12-22
+
 ### Fixed
 
 - `Context::status` with a status outside 200-599 (a 1xx, or 600-999, which
