@@ -28,7 +28,7 @@ pub use tcp::{TcpProxy, TcpProxyBuilder};
 use crate::chain::BoxHandler;
 use crate::context::RequestBody;
 use crate::forwarded::{Cidr, canonical, client_ip, is_trusted};
-use crate::{Body, BoxFuture, Context, Error, Response, Result};
+use crate::{Body, BoxFuture, Context, Error, Response, Result, RouteInfo};
 
 const HOP_BY_HOP: [HeaderName; 8] = [
     header::CONNECTION,
@@ -176,7 +176,7 @@ impl Proxy {
         let client_ip = forwarded.client.clone();
         let host = c.header(header::HOST.as_str()).map(str::to_owned);
         let upgrade = c.headers().contains_key(header::UPGRADE);
-        let path = self.rewrite(c.path());
+        let path = self.rewrite(c.route().map(RouteInfo::path), c.path());
         let query = c.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
 
         let mut req = c.into_request_any();
@@ -258,12 +258,15 @@ impl Proxy {
         Err(last)
     }
 
-    fn rewrite(&self, path: &str) -> String {
+    fn rewrite(&self, route: Option<&str>, path: &str) -> String {
         let mut path = path.to_owned();
-        if let Some(prefix) = &self.inner.strip_prefix
-            && let Some(rest) = path.strip_prefix(prefix.as_str())
-        {
-            path = rest.to_owned();
+        if let Some(prefix) = &self.inner.strip_prefix {
+            let fold = route.is_some_and(|r| under_prefix(r, prefix));
+            if let Some(rest) = cut_prefix(&path, prefix, fold)
+                && (rest.is_empty() || rest.starts_with('/'))
+            {
+                path = rest.to_owned();
+            }
         }
         if let Some(prefix) = &self.inner.add_prefix {
             path = format!("{prefix}{path}");
@@ -432,6 +435,22 @@ fn connection_tokens(headers: &HeaderMap) -> Vec<HeaderName> {
         .collect()
 }
 
+fn under_prefix(route: &str, prefix: &str) -> bool {
+    !prefix.is_empty()
+        && route
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn cut_prefix<'p>(path: &'p str, prefix: &str, fold: bool) -> Option<&'p str> {
+    if !fold {
+        return path.strip_prefix(prefix);
+    }
+    let head = path.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &path[prefix.len()..])
+}
+
 fn strip_hop_by_hop(headers: &mut HeaderMap) {
     for name in connection_tokens(headers) {
         headers.remove(name);
@@ -530,11 +549,25 @@ mod tests {
             .strip_prefix("/api")
             .add_prefix("/v1")
             .build();
-        assert_eq!(proxy.rewrite("/api/users"), "/v1/users");
-        assert_eq!(proxy.rewrite("/api"), "/v1");
-        assert_eq!(proxy.rewrite("/other"), "/v1/other");
+        assert_eq!(proxy.rewrite(None, "/api/users"), "/v1/users");
+        assert_eq!(proxy.rewrite(None, "/api"), "/v1");
+        assert_eq!(proxy.rewrite(None, "/other"), "/v1/other");
         let plain = Proxy::builder(["http://u"]).strip_prefix("/api").build();
-        assert_eq!(plain.rewrite("/api"), "/");
+        assert_eq!(plain.rewrite(None, "/api"), "/");
+    }
+
+    #[test]
+    fn strips_the_prefix_as_the_router_matched_it() {
+        let p = Proxy::builder(["http://u"]).strip_prefix("/api/").build();
+        let route = Some("/api/*rest");
+        assert_eq!(p.rewrite(route, "/Api/admin"), "/admin");
+        assert_eq!(p.rewrite(route, "/API"), "/");
+        assert_eq!(p.rewrite(route, "/api/x"), "/x");
+        assert_eq!(p.rewrite(Some("/*rest"), "/Api/admin"), "/Api/admin");
+        assert_eq!(p.rewrite(Some("/apiary/*rest"), "/Api/x"), "/Api/x");
+        assert_eq!(p.rewrite(None, "/Api/admin"), "/Api/admin");
+        assert_eq!(p.rewrite(route, "/apiary"), "/apiary");
+        assert_eq!(p.rewrite(Some("/*rest"), "/apiary"), "/apiary");
     }
 
     #[cfg(not(feature = "proxy-tls"))]

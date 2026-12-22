@@ -86,6 +86,21 @@ async fn forwards_and_balances_round_robin() {
 }
 
 #[tokio::test]
+async fn strip_prefix_follows_the_routers_case() {
+    let a = upstream("a").await;
+    let addr = front(Proxy::builder([url(a)]).strip_prefix("/api").build()).await;
+    for (path, upstream_path) in [("/Api/admin", "/admin"), ("/API", "/"), ("/api/x", "/x")] {
+        let res = send(addr, "GET", path, &[]).await;
+        assert_eq!(res.status, 200, "{path}");
+        assert!(
+            res.body.starts_with(&format!("a GET {upstream_path} ")),
+            "{path}: {}",
+            res.body
+        );
+    }
+}
+
+#[tokio::test]
 async fn forwarding_headers_are_believed_only_from_trusted_proxies() {
     let a = upstream("a").await;
     let spoof = [
