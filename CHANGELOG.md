@@ -8,6 +8,14 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **A WebSocket route refuses pages of another site** with `403`: the `Origin` a browser
+  sends must be the host of the request, or one that the new `Route::ws_origins` lists.
+  Any site could open one before, with the cookies the browser had for the app where
+  `SameSite` let it. Clients that send no `Origin` are not affected. Behind a proxy that
+  changes `Host`, list your origins.
+
 ### Fixed
 
 - An `Mqtt` handler stopped for good after a burst of more than 200 messages it had

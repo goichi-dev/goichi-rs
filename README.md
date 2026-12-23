@@ -415,6 +415,13 @@ without a valid token the client gets `401` and no socket. A plain `GET` gets
 `426 Upgrade Required`. Messages are capped at 16 MiB. The full program is
 [`examples/ws.rs`](examples/ws.rs).
 
+A page of another site gets `403`, so it cannot use the cookies of your visitors. List
+the sites that may connect, your own too, also when a proxy in front changes `Host`:
+
+```rust
+app.ws("/echo", echo).ws_origins(["https://app.example.com"]);
+```
+
 ## Cookies
 
 ```rust

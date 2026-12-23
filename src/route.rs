@@ -120,6 +120,25 @@ macro_rules! route_options {
                 self
             }
 
+            /// The origins whose pages may open this WebSocket route, such as
+            /// `https://app.example.com`; `"*"` allows every site. Without it
+            /// only pages of the host in the request's `Host` header may, so
+            /// list your origin when a proxy in front changes `Host`. Clients
+            /// that send no `Origin`, as those outside a browser, are not
+            /// affected, nor are routes that are not a WebSocket.
+            pub fn ws_origins<I, S>(self, origins: I) -> Self
+            where
+                I: IntoIterator<Item = S>,
+                S: Into<String>,
+            {
+                let origins = crate::ws::Origins(origins.into_iter().map(Into::into).collect());
+                self.wrap(move |mut c: crate::Context, next: crate::Next| {
+                    c.set(origins.clone());
+                    let answer = next.run(c);
+                    async move { Ok(answer.await) }
+                })
+            }
+
             /// A one-line summary for the API reference.
             pub fn summary(self, summary: impl Into<String>) -> Self {
                 let $app = &mut *self.parent;

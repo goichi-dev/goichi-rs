@@ -44,3 +44,4 @@ Bugs in hyper or tokio themselves belong to those projects; report them there.
   (`Config::body_limit`).
 - Errors without a `4xx` status are logged on the server and returned to the
   client as the generic reason for their status.
+- A WebSocket route refuses a page of another site until `Route::ws_origins` lists it.
