@@ -18,7 +18,8 @@ already trusts. goichi-rs adds the layer on top.
 ## What works today
 
 - Routing with `:name` parameters and a trailing `*name` catch-all. Static
-  segments beat parameters, which beat the catch-all.
+  segments beat parameters, which beat the catch-all. The catch-all also matches an
+  empty rest, and one without a name is read with `param("*")`.
 - By default a trailing slash is ignored and literal segments match without
   regard to ASCII case. Parameter values keep their original casing and are
   percent-decoded.
@@ -58,7 +59,7 @@ already trusts. goichi-rs adds the layer on top.
 - Streaming response bodies, and `app.mount(prefix, service)` for any `tower`
   service behind the same middleware. A mounted service needs the body
   unread: middleware that reads it (`Webhook`, `Idempotency` with a key,
-  `Cache` for methods other than `GET`) turns its requests into `500`s, while
+  `Cache` for methods other than `GET` and `HEAD`) turns its requests into `500`s, while
   `app.proxy` forwards a body that was read.
 - Outgoing HTTP client (feature `httpclient`, `https://` with
   `httpclient-tls`): `httpclient::Client` is safe to point at a URL a user
@@ -552,9 +553,10 @@ first 512 bytes, by the same algorithm as Go's `http.DetectContentType`
 client sent; nothing is accepted while `types` is empty. The file is created
 new, never over an existing file or link, with mode `0600` on Unix. A file
 over `max_size` is a `413` `upload too large`, a type not allowed a `415`
-`upload type not allowed`, and nothing is left behind on any error. SVG,
-HTML and office documents are not recognised types: an uploaded SVG or HTML
-file served inline would run as a page of your site.
+`upload type not allowed`, and nothing is left behind on any error. SVG is
+not a recognised type, HTML is seen as `text/html`, and office documents (docx,
+xlsx) as `application/zip`: an uploaded SVG or HTML file served inline would run as
+a page of your site.
 
 ## Redirects
 
@@ -630,7 +632,7 @@ let certs = AutoTls::builder(["example.com", "www.example.com"])
     .accept_tos(true) // the CA's terms of service
     .build()?;
 let port80 = certs.clone();
-tokio::spawn(async move { port80.listen_http(":80").await }); // optional: HTTP-01, http -> https
+tokio::spawn(async move { port80.listen_http("0.0.0.0:80").await }); // optional: HTTP-01, http -> https
 app.listen_tls(":443", certs.tls_config()).await?;
 ```
 
@@ -645,8 +647,8 @@ app.listen_tls(":443", certs.tls_config()).await?;
   internationalized names as `xn--`).
 - The CA proves each name over port 443 itself (TLS-ALPN-01), so port 80 may
   stay closed. While `listen_http` runs, names are proven over port 80
-  (HTTP-01) and other requests for the listed names get `301` to https; any
-  other host gets `404`.
+  (HTTP-01) and other `GET` and `HEAD` requests for the listed names get `301` to
+  https, other methods `400`; any other host gets `404`.
 - Certificates are ECDSA P-256, kept with the account key in `cache_dir`
   (required, files `0600`). `directory_url` must be https; try new settings
   against `autotls::LETS_ENCRYPT_STAGING` first. Built on
@@ -674,7 +676,7 @@ falls `buffer` (64) messages behind is ended with `Error::Slow`, so it cannot
 hold up the others and never misses a message without knowing (`err()` after
 `recv` returns `None`). Messages are shared, not copied, between subscribers.
 Topics are at most 256 bytes and messages 1 MiB (`max_topic_length`,
-`max_message_size`). Dropping a `Subscription` ends it; `hub.close()` ends
+`max_message_size`). Dropping a `Subscription` ends it; `hub.close().await` ends
 them all.
 
 A `Broker` carries messages to the other instances of the app: implement
@@ -718,10 +720,10 @@ binding a port, and returns the response with its body read:
 
 ```rust
 #[tokio::test]
-async fn hello() {
+async fn says_hello() {
     let mut app = App::new();
     app.get("/hello/:name", hello);
-    let req = hyper::Request::get("/hello/ichi").body(String::new()).unwrap();
+    let req = goichi::http::Request::get("/hello/ichi").body(String::new()).unwrap();
     let res = app.test(req).await.unwrap();
     assert_eq!(res.status(), 200);
 }
@@ -753,8 +755,8 @@ app.graphql("/graphql", Schema::new(Query, EmptyMutation, EmptySubscription));
 ```
 
 `POST /graphql` runs behind the middleware like any route; `GET /graphql`
-opens the GraphiQL explorer. A query of more than 10 000 tokens or 1000
-fields is refused before it is parsed or validated, so a large query cannot
+opens the GraphiQL explorer. A query of more than 10 000 tokens is
+refused before it is parsed, and one of more than 1000 fields before it is validated, so a large query cannot
 hold a worker for seconds; set depth and complexity limits on the schema
 (`limit_depth`, `limit_complexity`). See [`examples/graphql.rs`](examples/graphql.rs).
 
@@ -831,8 +833,10 @@ same `Jwt`, `Cors` and logging. It sets `X-Forwarded-For`, `X-Real-IP`,
 `X-Forwarded-Host` and `X-Forwarded-Proto` from the connection it really
 received and drops the client's own forwarding claims, unless that connection
 comes from one of `trusted_proxies` (then the chain is extended). It drops hop-by-hop headers, streams
-bodies both ways and passes WebSocket upgrades through. Requests without a
-body are retried on another target; an unreachable upstream gives `502`, a
+bodies both ways and passes WebSocket upgrades through. With `retries(n)` (0 by
+default) a request without a body, or whose body middleware has read, is tried on
+another target; `POST` and `PATCH` only when the first could not be connected to, so
+that nothing is done twice. An unreachable upstream gives `502`, a
 slow one `504`. With the `proxy-tls` feature, `https://` targets work too,
 verified against the system's root certificates, or against your own
 `rustls::ClientConfig` passed to `tls_config` (a private CA, client

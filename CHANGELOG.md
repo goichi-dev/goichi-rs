@@ -8,6 +8,14 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- An `Mqtt` handler stopped for good after a burst of more than 200 messages it had
+  not taken yet. It gets all of them now, and those after them.
+- The proxy sends a `POST` or `PATCH` to another target only when the first could not
+  be connected to. With `retries` it also did so after a timeout, when the first might
+  have carried it out.
+
 ## [0.0.12] - 2026-12-22
 
 ### Fixed

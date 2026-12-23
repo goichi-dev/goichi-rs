@@ -367,3 +367,57 @@ async fn forwards_a_body_middleware_already_read() {
         assert!(raw.ends_with("body=hello"), "{raw}");
     }
 }
+
+#[tokio::test]
+async fn only_an_idempotent_request_is_sent_again_after_a_timeout() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let slow = {
+        let hits = hits.clone();
+        let mut app = App::new();
+        app.any("/*path", move |mut c: Context| {
+            let hits = hits.clone();
+            async move {
+                c.body().await?;
+                hits.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                c.text("late")
+            }
+        });
+        start(app).await
+    };
+    let mut app = App::new();
+    app.wrap(|mut c: Context, next: goichi::Next| async move {
+        c.body().await?;
+        Ok(next.run(c).await)
+    });
+    app.proxy(
+        "/api",
+        Proxy::builder([url(slow), url(slow)])
+            .timeout(Duration::from_millis(200))
+            .retries(1)
+            .build(),
+    );
+    let addr = start(app).await;
+
+    for (method, body, want) in [
+        ("POST", "pay=1", 1),
+        ("POST", "", 1),
+        ("PUT", "pay=1", 2),
+        ("GET", "", 2),
+    ] {
+        hits.store(0, Ordering::SeqCst);
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let raw = format!(
+            "{method} /api/pay HTTP/1.1\r\nhost: t\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 504"), "{answer}");
+        assert_eq!(hits.load(Ordering::SeqCst), want, "{method} {body:?}");
+    }
+}
