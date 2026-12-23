@@ -48,9 +48,6 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - name: build
-        run: cargo build --workspace --all-targets --locked
-
       - name: build (all features)
         run: cargo build --workspace --all-targets --all-features --locked
 
@@ -61,6 +58,29 @@ jobs:
 
       - name: test
         run: cargo test --workspace --all-features --locked
+
+  default-features:
+    name: default features (rust ${{ matrix.rust }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        rust: ['1.89', 'stable']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ matrix.rust }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          save-if: false
+
+      - name: build
+        run: cargo build --workspace --all-targets --locked
 
   clippy:
     runs-on: ubuntu-latest
