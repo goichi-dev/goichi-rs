@@ -143,7 +143,8 @@ macro_rules! registration {
             /// runs through the same middleware as any other `GET` route;
             /// once it is accepted, `handler` gets the request context and
             /// the open socket. Requests that are not WebSocket upgrades get
-            /// `426 Upgrade Required`. Left out of the API reference.
+            /// `426 Upgrade Required`, and pages of another site `403` unless
+            /// `Route::ws_origins` lists them. Left out of the API reference.
             pub fn ws<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
             where
                 F: Fn(Context, crate::ws::WebSocket) -> Fut + Send + Sync + 'static,

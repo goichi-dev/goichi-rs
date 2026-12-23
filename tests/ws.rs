@@ -87,3 +87,62 @@ async fn no_auth_socket_and_plain_get() {
     assert_eq!(res.status, 426);
     assert_eq!(res.header("upgrade"), Some("websocket"));
 }
+
+async fn upgrade(addr: std::net::SocketAddr, path: &str, origins: &[&str]) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut req = format!(
+        "GET {path} HTTP/1.1\r\nHost: app.test:8080\r\nConnection: Upgrade\r\n\
+         Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+    );
+    for o in origins {
+        req.push_str(&format!("Origin: {o}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut head = [0; 12];
+    stream.read_exact(&mut head).await.unwrap();
+    std::str::from_utf8(&head[9..]).unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn pages_of_other_sites_are_refused() {
+    let mut app = App::new();
+    app.ws("/own", echo);
+    app.ws("/listed", echo)
+        .ws_origins(["https://a.test", "https://b.test"]);
+    app.group("/g").ws("/any", echo).ws_origins(["*"]);
+    app.ws("/none", echo).ws_origins(Vec::<String>::new());
+    let addr = start(app).await;
+
+    for (path, origins, want) in [
+        ("/own", &[][..], 101),
+        ("/own", &["http://app.test:8080"], 101),
+        ("/own", &["https://APP.test:8080"], 101),
+        ("/own", &["https://evil.test"], 403),
+        ("/own", &["https://app.test:8080.evil.test"], 403),
+        ("/own", &["https://evil.test/app.test:8080"], 403),
+        ("/own", &["https://app.test:8080@evil.test"], 403),
+        ("/own", &["http://app.test"], 403),
+        ("/own", &["null"], 403),
+        ("/own", &[""], 403),
+        ("/own", &["app.test:8080"], 403),
+        ("/own", &["http://app.test:8080", "https://evil.test"], 403),
+        ("/listed", &["https://a.test"], 101),
+        ("/listed", &["https://B.test"], 101),
+        ("/listed", &["http://a.test"], 403),
+        ("/listed", &["http://app.test:8080"], 403),
+        ("/listed", &[], 101),
+        ("/g/any", &["https://evil.test"], 101),
+        ("/g/any", &["null"], 101),
+        ("/none", &["https://evil.test"], 403),
+        ("/none", &["http://app.test:8080"], 101),
+    ] {
+        assert_eq!(
+            upgrade(addr, path, origins).await,
+            want,
+            "{path} {origins:?}"
+        );
+    }
+}

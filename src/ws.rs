@@ -1,6 +1,8 @@
 //! WebSocket routes. Register one with `App::ws` or `Group::ws`; the
 //! upgrade request passes through the same middleware as any other route,
-//! so `Jwt`, `Cors`, `RequestId` and `Logger` cover it too.
+//! so `Jwt`, `RequestId` and `Logger` cover it too. `Cors` does not decide who
+//! may open a WebSocket, as browsers do not ask it: a page of another site is
+//! refused with `403` unless `Route::ws_origins` lists its origin.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -8,8 +10,8 @@ use std::sync::Arc;
 use futures_util::{SinkExt, StreamExt};
 use hyper::StatusCode;
 use hyper::header::{
-    CONNECTION, HeaderValue, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION,
-    UPGRADE,
+    CONNECTION, HOST, HeaderValue, ORIGIN, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY,
+    SEC_WEBSOCKET_VERSION, UPGRADE,
 };
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
@@ -25,6 +27,10 @@ use crate::context::{empty, json_error};
 use crate::{BoxFuture, Context, Error, Response, Result};
 
 const MAX_MESSAGE: usize = 16 << 20;
+
+/// The origins `Route::ws_origins` lists.
+#[derive(Clone)]
+pub(crate) struct Origins(pub(crate) Arc<[String]>);
 
 /// An open WebSocket connection.
 pub struct WebSocket {
@@ -123,6 +129,9 @@ fn handshake(c: &Context) -> std::result::Result<String, Response> {
             .insert(SEC_WEBSOCKET_VERSION, HeaderValue::from_static("13"));
         return Err(res);
     }
+    if !origin_allowed(c) {
+        return Err(json_error(StatusCode::FORBIDDEN, "origin not allowed"));
+    }
     match c.header(SEC_WEBSOCKET_KEY.as_str()) {
         Some(key) if !key.is_empty() => Ok(derive_accept_key(key.as_bytes())),
         _ => Err(json_error(
@@ -130,6 +139,27 @@ fn handshake(c: &Context) -> std::result::Result<String, Response> {
             "missing sec-websocket-key",
         )),
     }
+}
+
+/// Browsers send the cookies of this site, and reach servers only the user can
+/// reach, for a WebSocket any page opens. Clients that are not browsers send no
+/// `Origin`.
+fn origin_allowed(c: &Context) -> bool {
+    let listed = c.get::<Origins>().map_or(&[][..], |o| &o.0);
+    c.headers().get_all(ORIGIN).iter().all(|origin| {
+        let Ok(origin) = origin.to_str() else {
+            return false;
+        };
+        if !listed.is_empty() {
+            return listed
+                .iter()
+                .any(|o| o == "*" || o.eq_ignore_ascii_case(origin));
+        }
+        match (origin.split_once("://"), c.header(HOST.as_str())) {
+            (Some((_, from)), Some(host)) => from.eq_ignore_ascii_case(host),
+            _ => false,
+        }
+    })
 }
 
 fn upgrade_required() -> Response {
