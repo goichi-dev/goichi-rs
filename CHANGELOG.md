@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.13] - 2026-12-23
+
 ### Security
 
 - **`Jwt` let a request without a token reach a handler** when it was an `OPTIONS`
