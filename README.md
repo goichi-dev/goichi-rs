@@ -676,7 +676,7 @@ falls `buffer` (64) messages behind is ended with `Error::Slow`, so it cannot
 hold up the others and never misses a message without knowing (`err()` after
 `recv` returns `None`). Messages are shared, not copied, between subscribers.
 Topics are at most 256 bytes and messages 1 MiB (`max_topic_length`,
-`max_message_size`). Dropping a `Subscription` ends it; `hub.close()` ends
+`max_message_size`). Dropping a `Subscription` ends it; `hub.close().await` ends
 them all.
 
 A `Broker` carries messages to the other instances of the app: implement
