@@ -67,8 +67,9 @@ const CLIENT_CLAIMS: [&str; 10] = [
 /// Upstreams are reached over HTTP/1.1, and over HTTPS for `https://`
 /// targets with the `proxy-tls` feature, verified against the system's root
 /// certificates unless `tls_config` says otherwise. The request body is
-/// streamed, so only requests without a body are retried on another
-/// target. When no upstream answers, the client gets `502`, or `504` on a
+/// streamed, so only requests without a body, or whose body middleware has
+/// read, are retried on another target; `POST` and `PATCH` only when the first
+/// could not be connected to, so that nothing is done twice. When no upstream answers, the client gets `502`, or `504` on a
 /// timeout.
 #[derive(Clone)]
 pub struct Proxy {
@@ -247,11 +248,17 @@ impl Proxy {
                     strip_hop_by_hop(res.headers_mut());
                     return Ok(res.map(Body::new));
                 }
-                Ok(Err(_)) => {
+                Ok(Err(err)) => {
                     last = Error::new(StatusCode::BAD_GATEWAY, "upstream unreachable");
+                    if !err.is_connect() && !parts.method.is_idempotent() {
+                        break;
+                    }
                 }
                 Err(_) => {
                     last = Error::new(StatusCode::GATEWAY_TIMEOUT, "upstream timed out");
+                    if !parts.method.is_idempotent() {
+                        break;
+                    }
                 }
             }
         }
@@ -313,8 +320,10 @@ impl ProxyBuilder {
         self
     }
 
-    /// How many other targets to try when one cannot be reached. Only
-    /// requests without a body are retried. Defaults to 0.
+    /// How many other targets to try when one cannot be reached or does not
+    /// answer in time. Requests with a body that no middleware has read are not
+    /// retried, and `POST` and `PATCH` only when the connection failed. Defaults
+    /// to 0.
     pub fn retries(mut self, retries: usize) -> Self {
         self.retries = retries;
         self

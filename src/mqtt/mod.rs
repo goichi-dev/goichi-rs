@@ -234,7 +234,11 @@ impl Mqtt {
             tokio::spawn(async move {
                 let _keep_alive = tx;
                 while let Ok(notification) = rx.next().await {
-                    if let Some(Notification::Forward(forward)) = notification {
+                    if let Some(Notification::Unschedule) = notification {
+                        if rx.wake().await.is_err() {
+                            return;
+                        }
+                    } else if let Some(Notification::Forward(forward)) = notification {
                         let topic = String::from_utf8_lossy(&forward.publish.topic).into_owned();
                         let call = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             handler(topic, forward.publish.payload)

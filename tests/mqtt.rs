@@ -91,9 +91,11 @@ async fn handlers_and_publisher_talk_to_clients_with_a_valid_token() {
         received,
         Some(("alerts/fire".to_owned(), "kitchen".to_owned()))
     );
+    let polling = tokio::spawn(async move { while events.poll().await.is_ok() {} });
     let handled = tokio::time::timeout(Duration::from_secs(5), seen.recv())
         .await
         .unwrap();
+    polling.abort();
     assert_eq!(handled.as_deref(), Some("sensors/kitchen/temp=21.5"));
 }
 
@@ -237,9 +239,11 @@ async fn v5_clients_share_topics_with_handlers_and_the_publisher() {
     }
     assert!(connected);
     assert_eq!(received.as_deref(), Some("alerts/fire=hall"));
+    let polling = tokio::spawn(async move { while events.poll().await.is_ok() {} });
     let handled = tokio::time::timeout(Duration::from_secs(5), seen.recv())
         .await
         .unwrap();
+    polling.abort();
     assert_eq!(handled.as_deref(), Some("sensors/hall/temp=19"));
 
     for password in [None, Some("forged")] {
@@ -438,4 +442,31 @@ async fn a_handler_that_panics_does_not_end_its_subscription() {
         Some("after"),
         "a panic in one call ended the subscription"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_gets_every_message_of_a_burst_and_those_after_it() {
+    let port = free_port();
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    let broker = Mqtt::new(&format!("127.0.0.1:{port}")).subscribe("burst", move |_, payload| {
+        let seen_tx = seen_tx.clone();
+        async move {
+            let _ = seen_tx.send(String::from_utf8_lossy(&payload).into_owned());
+        }
+    });
+    let publisher = broker.publisher();
+    broker.start().unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    for round in 0..3 {
+        for i in 0..2000 {
+            publisher.publish("burst", format!("{round}/{i}"));
+        }
+        for i in 0..2000 {
+            let got = tokio::time::timeout(Duration::from_secs(5), seen.recv())
+                .await
+                .unwrap_or_else(|_| panic!("the handler stopped before {round}/{i}"));
+            assert_eq!(got, Some(format!("{round}/{i}")));
+        }
+    }
 }
