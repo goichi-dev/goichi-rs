@@ -49,10 +49,20 @@ struct Reply {
 }
 
 async fn post(addr: SocketAddr, host: &str, body: Value, headers: &[(&str, &str)]) -> Reply {
+    request(addr, "POST", host, body, headers).await
+}
+
+async fn request(
+    addr: SocketAddr,
+    method: &str,
+    host: &str,
+    body: Value,
+    headers: &[(&str, &str)],
+) -> Reply {
     let body = body.to_string();
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let mut req = format!(
-        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n",
+        "{method} /mcp HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n",
         body.len()
     );
     for (k, v) in headers {
@@ -165,4 +175,29 @@ async fn rejects_missing_token_and_foreign_host() {
     )
     .await;
     assert_eq!(foreign.status, 403);
+}
+
+#[tokio::test]
+async fn a_preflight_lookalike_never_reaches_mcp() {
+    let addr = server().await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let bearer = format!("Bearer {}", token());
+    let init = post(
+        addr,
+        &host,
+        initialize(),
+        &[("authorization", bearer.as_str())],
+    )
+    .await;
+    let session = init.session.expect("session id");
+
+    let ask = ("access-control-request-method", "POST");
+    let opened = request(addr, "OPTIONS", &host, initialize(), &[ask]).await;
+    assert_eq!((opened.status, opened.messages.len()), (204, 0));
+    assert_eq!(opened.session, None);
+
+    let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "whoami", "arguments": {} } });
+    let with_session = [ask, ("mcp-session-id", session.as_str())];
+    let called = request(addr, "OPTIONS", &host, call, &with_session).await;
+    assert_eq!((called.status, called.messages.len()), (204, 0));
 }

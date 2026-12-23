@@ -149,3 +149,39 @@ async fn grpc_clients_reach_the_same_router() {
         .unwrap_err();
     assert_eq!(denied.code(), tonic::Code::Unauthenticated);
 }
+
+#[tokio::test]
+async fn a_preflight_lookalike_never_reaches_connect() {
+    let addr = server().await;
+    let json: &[u8] = br#"{"text":"hi"}"#;
+    let proto: &[u8] = b"\x0a\x02hi";
+    let framed: &[u8] = b"\0\0\0\0\x04\x0a\x02hi";
+    for (content_type, body) in [
+        ("application/json", json),
+        ("application/proto", proto),
+        ("application/grpc", framed),
+        ("application/grpc-web+proto", framed),
+        ("application/connect+proto", framed),
+    ] {
+        let mut req = format!(
+            "OPTIONS /echo.Echo/Say HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\
+             Access-Control-Request-Method: POST\r\nConnect-Protocol-Version: 1\r\n\
+             Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        req.extend_from_slice(body);
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(&req).await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let raw = String::from_utf8_lossy(&raw);
+        assert!(!raw.contains("anonymous"), "{content_type}: {raw}");
+        let refused = if content_type.starts_with("application/grpc") {
+            raw.contains("grpc-status: ")
+        } else {
+            raw.starts_with("HTTP/1.1 204")
+        };
+        assert!(refused, "{content_type}: {raw}");
+    }
+}
