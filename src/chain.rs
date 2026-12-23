@@ -49,6 +49,7 @@ pub(crate) enum Endpoint {
     Handler(BoxHandler),
     NotFound,
     Allow { allow: Arc<str>, options: bool },
+    Preflight,
 }
 
 /// The rest of the middleware chain, ending in the handler.
@@ -64,6 +65,15 @@ impl Next {
             chain,
             index: 0,
             endpoint,
+        }
+    }
+
+    /// The rest of the middleware, ending in an empty `204` instead of the
+    /// handler, so an unauthenticated preflight cannot reach the handler.
+    pub(crate) fn preflight(self) -> Self {
+        Self {
+            endpoint: Endpoint::Preflight,
+            ..self
         }
     }
 
@@ -86,6 +96,7 @@ impl Next {
                 None => match self.endpoint {
                     Endpoint::Handler(handler) => settle(move || handler(c)).await,
                     Endpoint::NotFound => json_error(StatusCode::NOT_FOUND, "not found"),
+                    Endpoint::Preflight => empty(StatusCode::NO_CONTENT),
                     Endpoint::Allow { allow, options } => {
                         let mut res = if options {
                             empty(StatusCode::NO_CONTENT)

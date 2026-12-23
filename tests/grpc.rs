@@ -122,3 +122,23 @@ async fn rate_limited_call_carries_retry_after() {
         .unwrap();
     assert_eq!(pushback, (retry * 1000).to_string());
 }
+
+#[tokio::test]
+async fn a_preflight_lookalike_needs_a_token() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut app = App::new();
+    app.wrap(Jwt::new(SECRET));
+    app.grpc(EchoServer::new(EchoService));
+    let addr = start(app).await;
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut req = b"OPTIONS /echo.Echo/Say HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\
+        Access-Control-Request-Method: POST\r\nContent-Type: application/grpc\r\n\
+        Content-Length: 9\r\n\r\n"
+        .to_vec();
+    req.extend_from_slice(b"\0\0\0\0\x04\x0a\x02hi");
+    stream.write_all(&req).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let raw = String::from_utf8_lossy(&raw);
+    assert!(!raw.contains("anonymous"), "{raw}");
+}

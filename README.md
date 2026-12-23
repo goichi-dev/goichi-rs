@@ -840,7 +840,8 @@ same `Jwt`, `Cors` and logging. It sets `X-Forwarded-For`, `X-Real-IP`,
 `X-Forwarded-Host` and `X-Forwarded-Proto` from the connection it really
 received and drops the client's own forwarding claims, unless that connection
 comes from one of `trusted_proxies` (then the chain is extended). It drops hop-by-hop headers, streams
-bodies both ways and passes WebSocket upgrades through. With `retries(n)` (0 by
+bodies both ways and passes WebSocket upgrades through, and no other upgrade, such as
+`h2c`. With `retries(n)` (0 by
 default) a request without a body, or whose body middleware has read, is tried on
 another target; `POST` and `PATCH` only when the first could not be connected to, so
 that nothing is done twice. An unreachable upstream gives `502`, a

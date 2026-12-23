@@ -6,12 +6,11 @@
 mod balance;
 mod tcp;
 
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
-use hyper::{Request, StatusCode, Uri};
+use hyper::{Method, Request, StatusCode, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -21,7 +20,7 @@ type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
 #[cfg(not(feature = "proxy-tls"))]
 type Connector = HttpConnector;
 
-use balance::Pool;
+use balance::{Active, Pool};
 pub use balance::{Balance, HealthCheck, Target};
 pub use tcp::{TcpProxy, TcpProxyBuilder};
 
@@ -176,7 +175,7 @@ impl Proxy {
         };
         let client_ip = forwarded.client.clone();
         let host = c.header(header::HOST.as_str()).map(str::to_owned);
-        let upgrade = c.headers().contains_key(header::UPGRADE);
+        let upgrade = is_websocket(c.method(), c.headers());
         let path = self.rewrite(c.route().map(RouteInfo::path), c.path());
         let query = c.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
 
@@ -221,9 +220,9 @@ impl Proxy {
             *out.uri_mut() = uri;
             *out.headers_mut() = parts.headers.clone();
 
-            upstream.active.fetch_add(1, Ordering::Relaxed);
+            let active = Active::on(upstream);
             let sent = tokio::time::timeout(inner.timeout, inner.client.request(out)).await;
-            upstream.active.fetch_sub(1, Ordering::Relaxed);
+            drop(active);
 
             match sent {
                 Ok(Ok(mut res)) => {
@@ -432,6 +431,18 @@ fn https_client(config: Option<rustls::ClientConfig>) -> Client<Connector, Body>
         .enable_http1()
         .wrap_connector(http);
     Client::builder(TokioExecutor::new()).build(connector)
+}
+
+/// Any other upgrade, such as `h2c`, is not passed on: the upstream would speak
+/// a protocol on that connection that no middleware sees.
+fn is_websocket(method: &Method, headers: &HeaderMap) -> bool {
+    let mut upgrades = headers.get_all(header::UPGRADE).iter();
+    method == Method::GET
+        && upgrades
+            .next()
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
+        && upgrades.next().is_none()
+        && connection_tokens(headers).contains(&header::UPGRADE)
 }
 
 fn connection_tokens(headers: &HeaderMap) -> Vec<HeaderName> {

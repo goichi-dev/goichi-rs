@@ -143,3 +143,51 @@ async fn request_id_is_kept_generated_or_replaced() {
 fn cors_refuses_wildcard_with_credentials() {
     let _ = Cors::new().allow_origins(["*"]).allow_credentials(true);
 }
+
+#[tokio::test]
+async fn a_preflight_without_a_token_never_reaches_a_handler() {
+    let mut app = App::new();
+    app.wrap(Jwt::new(SECRET))
+        .wrap(Cors::new().allow_origins(["https://app.example"]));
+    app.any("/any", |c: Context| async move { c.text("ran") });
+    app.any("/open", |c: Context| async move { c.text("ran") })
+        .no_auth();
+    let addr = start(app).await;
+
+    let ask = ("access-control-request-method", "POST");
+    let origin = ("origin", "https://app.example");
+    let res = send(addr, "OPTIONS", "/any", &[ask]).await;
+    assert_eq!((res.status, res.body.as_str()), (204, ""));
+    let res = send(addr, "OPTIONS", "/any", &[ask, origin]).await;
+    assert_eq!(res.status, 204);
+    assert_eq!(
+        res.header("access-control-allow-origin"),
+        Some("https://app.example")
+    );
+    let forged = ("authorization", "Bearer nope");
+    for headers in [vec![], vec![ask, forged]] {
+        let res = send(addr, "OPTIONS", "/any", &headers).await;
+        assert_eq!(res.status, 401, "{headers:?}");
+    }
+
+    let token = Jwt::new(SECRET)
+        .sign(&serde_json::json!({ "sub": "ichi", "exp": exp_in(60) }))
+        .unwrap();
+    let bearer = format!("Bearer {token}");
+    let res = send(addr, "OPTIONS", "/any", &[("authorization", &bearer)]).await;
+    assert_eq!((res.status, res.body.as_str()), (200, "ran"));
+    let res = send(addr, "OPTIONS", "/open", &[]).await;
+    assert_eq!((res.status, res.body.as_str()), (200, "ran"));
+}
+
+#[tokio::test]
+async fn a_preflight_without_a_token_never_reaches_a_grouped_handler() {
+    let mut app = App::new();
+    let mut group = app.group("/group");
+    group.wrap(Jwt::new(SECRET));
+    group.any("/any", |c: Context| async move { c.text("ran") });
+    let addr = start(app).await;
+    let ask = ("access-control-request-method", "POST");
+    let res = send(addr, "OPTIONS", "/group/any", &[ask]).await;
+    assert_eq!((res.status, res.body.as_str()), (204, ""));
+}

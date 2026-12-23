@@ -8,6 +8,20 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- **`Jwt` let a request without a token reach a handler** when it was an `OPTIONS`
+  with an `Access-Control-Request-Method` header and the route answers every method:
+  `App::grpc`, `connect`, `mcp`, `mount`, `proxy` and `any`. A gRPC method could be
+  called that way with no token at all. Such a request now gets a `204`, with the
+  headers of a `Cors` that follows, and the handler does not run.
+- **The proxy passed on an upgrade to any protocol**, so a client could ask an upstream
+  that supports it for `h2c` and then send it requests that no middleware saw. Only a
+  WebSocket upgrade is passed on, as in goichi (Go).
+- **An MQTT client could stop the app's own handlers and publisher** by connecting
+  with the client ID they used, such as `goichi-sub-0`: a broker drops the older of
+  two clients with one ID. Their IDs are random now.
+
 ### Changed
 
 - **A WebSocket route refuses pages of another site** with `403`: the `Origin` a browser
@@ -23,6 +37,10 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - The proxy sends a `POST` or `PATCH` to another target only when the first could not
   be connected to. With `retries` it also did so after a timeout, when the first might
   have carried it out.
+- `Balance::LeastConn` counted a request whose client left before the answer as active
+  for good, which kept traffic away from that target.
+- `TcpProxy` waits 50 ms after a failed accept, as `App` does, instead of trying again
+  at once in a loop.
 
 ## [0.0.12] - 2026-12-22
 

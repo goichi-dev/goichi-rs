@@ -421,3 +421,74 @@ async fn only_an_idempotent_request_is_sent_again_after_a_timeout() {
         assert_eq!(hits.load(Ordering::SeqCst), want, "{method} {body:?}");
     }
 }
+
+#[tokio::test]
+async fn upgrades_other_than_websocket_stay_with_the_proxy() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let (seen, mut heads) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let mut head = vec![0; 4096];
+            let n = conn.read(&mut head).await.unwrap();
+            let head = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
+            seen.send(head).unwrap();
+            conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        }
+    });
+    let addr = front(Proxy::builder([url(upstream)]).build()).await;
+    let connection = ("connection", "upgrade");
+    let websocket = ("upgrade", "websocket");
+    for (method, headers) in [
+        ("GET", vec![connection, ("upgrade", "h2c")]),
+        ("GET", vec![connection, ("upgrade", "websocket, h2c")]),
+        ("GET", vec![connection, websocket, ("upgrade", "h2c")]),
+        ("POST", vec![connection, websocket]),
+        ("GET", vec![websocket]),
+    ] {
+        send(addr, method, "/api/x", &headers).await;
+        let head = heads.recv().await.unwrap();
+        assert!(!head.contains("\r\nupgrade:"), "{headers:?}: {head}");
+        assert!(!head.contains("connection: upgrade"), "{headers:?}: {head}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_whose_client_left_is_not_counted_as_active() {
+    let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_addr = slow.local_addr().unwrap();
+    let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut first = true;
+        loop {
+            let (mut conn, _) = slow.accept().await.unwrap();
+            let mut head = vec![0; 4096];
+            let _ = conn.read(&mut head).await.unwrap();
+            seen.send(()).unwrap();
+            if std::mem::take(&mut first) {
+                tokio::spawn(async move {
+                    let _ = conn.read(&mut head).await;
+                });
+                continue;
+            }
+            let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nslow";
+            conn.write_all(answer).await.unwrap();
+        }
+    });
+    let b = upstream("b").await;
+    let proxy = Proxy::builder([url(slow_addr), url(b)]).balance(Balance::LeastConn);
+    let addr = front(proxy.build()).await;
+
+    let mut leaving = TcpStream::connect(addr).await.unwrap();
+    leaving
+        .write_all(b"GET /api/x HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    requests.recv().await.unwrap();
+    drop(leaving);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(send(addr, "GET", "/api/x", &[]).await.body, "slow");
+}

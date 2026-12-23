@@ -384,7 +384,7 @@ async fn run(network: &mut Network, link_tx: &mut LinkTx, link_rx: &mut LinkRx) 
     }
 }
 
-fn random_client_id() -> String {
+pub(crate) fn random_client_id() -> String {
     let mut bytes = [0u8; 12];
     getrandom::fill(&mut bytes).expect("mqtt: no system randomness");
     let mut id = String::from("goichi-");

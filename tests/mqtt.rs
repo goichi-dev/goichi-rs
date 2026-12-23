@@ -470,3 +470,36 @@ async fn a_handler_gets_every_message_of_a_burst_and_those_after_it() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_cannot_take_the_place_of_a_handler() {
+    let port = free_port();
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    Mqtt::new(&format!("127.0.0.1:{port}"))
+        .subscribe("orders", move |_, payload| {
+            let _ = seen_tx.send(payload);
+            async {}
+        })
+        .start()
+        .unwrap();
+    for id in ["goichi-sub-0", "goichi-publisher", "goichi-will"] {
+        let (client, mut events) = connect(id, port, None).await;
+        let connected = async {
+            while !matches!(
+                events.poll().await.unwrap(),
+                Event::Incoming(Packet::ConnAck(_))
+            ) {}
+        };
+        tokio::time::timeout(Duration::from_secs(5), connected)
+            .await
+            .unwrap();
+        client
+            .publish("orders", QoS::AtMostOnce, false, id)
+            .await
+            .unwrap();
+        let polling = tokio::spawn(async move { while events.poll().await.is_ok() {} });
+        let handled = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await;
+        polling.abort();
+        assert_eq!(handled.ok().flatten().as_deref(), Some(id.as_bytes()));
+    }
+}

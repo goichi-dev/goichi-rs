@@ -1,11 +1,12 @@
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
 
-use super::balance::{Balance, HealthCheck, Pool, Target};
+use super::balance::{Active, Balance, HealthCheck, Pool, Target};
+
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
 /// A layer-4 proxy: accepts TCP connections and pipes each one, byte for
 /// byte, to an upstream such as a Postgres, MySQL or Redis server. It uses
@@ -70,6 +71,7 @@ impl TcpProxy {
                     Ok(accepted) => accepted,
                     Err(err) => {
                         eprintln!("goichi: tcp proxy accept failed: {err}");
+                        tokio::time::sleep(ACCEPT_BACKOFF).await;
                         continue;
                     }
                 },
@@ -99,9 +101,8 @@ impl TcpProxy {
             };
             let _ = client.set_nodelay(true);
             let _ = server.set_nodelay(true);
-            upstream.active.fetch_add(1, Ordering::Relaxed);
+            let _active = Active::on(&upstream);
             let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
-            upstream.active.fetch_sub(1, Ordering::Relaxed);
             return;
         }
     }
