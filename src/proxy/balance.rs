@@ -129,6 +129,23 @@ impl Upstream {
     }
 }
 
+/// Counts a request or connection on its upstream until dropped, so one whose
+/// client went away is not counted forever.
+pub(crate) struct Active(Arc<Upstream>);
+
+impl Active {
+    pub fn on(upstream: &Arc<Upstream>) -> Self {
+        upstream.active.fetch_add(1, Ordering::Relaxed);
+        Self(upstream.clone())
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub(crate) struct Pool {
     pub upstreams: Vec<Arc<Upstream>>,
     balance: Balance,

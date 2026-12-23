@@ -219,7 +219,7 @@ impl Mqtt {
         });
         let link = |name: &str| {
             new_link(LinkOptions {
-                client_id: name.to_owned(),
+                client_id: format!("{name}-{}", conn::random_client_id()),
                 clean_session: true,
                 dynamic_filters: false,
                 topic_alias_max: 0,

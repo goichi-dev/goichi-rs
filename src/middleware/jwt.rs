@@ -57,7 +57,9 @@ impl Claims {
 /// Bearer-token authentication with HMAC-signed JSON Web Tokens.
 ///
 /// Every request must carry `Authorization: Bearer <token>`, except routes
-/// marked `no_auth` and CORS preflight requests. The token must be signed
+/// marked `no_auth`. A CORS preflight without a token is answered `204` by the
+/// middleware that follows, and never reaches a handler, mounted service or
+/// proxy; put `Cors` first so that it answers. The token must be signed
 /// with the configured algorithm and secret, and must have an `exp` claim in
 /// the future; `nbf`, when present, must have passed. The verified claims
 /// are stored on the context as `Claims`.
@@ -230,10 +232,7 @@ impl Middleware for Jwt {
     fn call(&self, mut c: Context, next: Next) -> BoxFuture<Result<Response>> {
         let jwt = self.clone();
         Box::pin(async move {
-            let exempt = c.route().is_some_and(|r| r.no_auth())
-                || (c.method() == Method::OPTIONS
-                    && c.headers().contains_key("access-control-request-method"));
-            if exempt {
+            if c.route().is_some_and(|r| r.no_auth()) {
                 return Ok(next.run(c).await);
             }
 
@@ -246,6 +245,16 @@ impl Middleware for Jwt {
                 .map(|t| t.trim().to_owned())
                 .or_else(|| jwt.query.as_deref().and_then(|name| c.query(name)));
             let Some(token) = token else {
+                let preflight = c.method() == Method::OPTIONS
+                    && c.headers().contains_key("access-control-request-method");
+                if preflight {
+                    let next = if c.route().is_some() {
+                        next.preflight()
+                    } else {
+                        next
+                    };
+                    return Ok(next.run(c).await);
+                }
                 return Ok(unauthorized("missing bearer token"));
             };
             match jwt.verify(&token) {
