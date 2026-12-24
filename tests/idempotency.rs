@@ -569,3 +569,21 @@ async fn a_full_memory_store_answers_503_and_old_answers_expire() {
     post(addr, "/orders", "k", "{}").await;
     assert_eq!(runs(&n), 2, "an answer over max_bytes is not kept");
 }
+
+#[tokio::test]
+async fn two_api_keys_do_not_share_an_answer() {
+    let (addr, n) = app(Idempotency::new()).await;
+    let send = |headers: Vec<(&'static str, &'static str)>| async move {
+        let mut all = vec![("Idempotency-Key", "k")];
+        all.extend(headers);
+        let r = request(addr, "POST", "/orders", &all, "{}").await;
+        r.header("idempotent-replayed").is_some()
+    };
+    assert!(!send(vec![("X-API-Key", "a")]).await);
+    assert!(send(vec![("X-API-Key", "a")]).await);
+    assert!(!send(vec![("X-API-Key", "b")]).await, "another key");
+    assert!(!send(vec![]).await, "no key");
+    assert!(!send(vec![("Authorization", "a")]).await, "another header");
+    assert!(!send(vec![("X-API-Key", "a"), ("Authorization", "x")]).await);
+    assert_eq!(runs(&n), 5);
+}

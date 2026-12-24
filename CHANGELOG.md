@@ -8,6 +8,15 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- `Cache` leaves a request with an `X-API-Key` header alone, as it does one with
+  `Authorization`. An app that checks the key in middleware of its own, as the README shows,
+  and does not mark the request or the answer `Private` had the answer to one key served to
+  others, and with `Cache` outside the check to clients without a key.
+- `Idempotency` tells clients apart by the `X-API-Key` header too. Two keys used from one
+  address shared their answers unless `scope` was set.
+
 ## [0.0.15] - 2026-12-24
 
 ### Security

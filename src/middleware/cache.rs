@@ -47,8 +47,8 @@ pub trait CacheStore: Send + Sync + 'static {
 /// TTL ends, marked `X-Cache: HIT` (a response that ran is `X-Cache: MISS`).
 /// Only the status, `Content-Type` and body are kept.
 ///
-/// A request carrying `Authorization`, a `Cookie` or `Range`, or marked
-/// `Private`, is never served from or stored in the cache, since its
+/// A request carrying `Authorization`, `X-API-Key`, a `Cookie` or `Range`, or
+/// marked `Private`, is never served from or stored in the cache, since its
 /// response may belong to one user. A response is not stored when it is not
 /// `2xx`, is `206`, sets a cookie, carries `Cache-Control` `no-store`,
 /// `private` or `no-cache`, has a `Content-Encoding` or a `Vary` header, is
@@ -230,6 +230,7 @@ impl Middleware for Cache {
             let plain = *c.method() == Method::GET || *c.method() == Method::HEAD;
             if !inner.methods.contains(c.method())
                 || h.contains_key(AUTHORIZATION)
+                || h.contains_key("x-api-key")
                 || h.contains_key(COOKIE)
                 || h.contains_key(RANGE)
                 || c.get::<Private>().is_some()

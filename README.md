@@ -350,8 +350,8 @@ handler errors, panics, streamed bodies and answers over `max_body_size`
 (1 MiB) are not kept, so the client may try again.
 
 Keys belong to their sender: the subject and issuer of the token `Jwt`
-checked, else the `Authorization` header, else the client's address
-(`trusted_proxies` as for `RateLimit`), or what `scope(..)` returns. Answers
+checked, else the `Authorization` and `X-API-Key` headers, else the client's
+address (`trusted_proxies` as for `RateLimit`), or what `scope(..)` returns. Answers
 are kept 24 hours (`ttl`), and a key is held for one minute while its request
 runs (`lock_timeout`). The memory store keeps 10000 keys and 64 MiB of answers
 (`max_entries`, `max_bytes`), dropping the oldest answers when full; for
@@ -375,8 +375,8 @@ ran is `X-Cache: MISS`. Only `GET` and `HEAD` by default (`methods`); the key
 is method, host, path and query, plus the body for other methods (`key(..)`
 to choose).
 
-It never serves or keeps a request with `Authorization`, a `Cookie` or
-`Range`, one `Jwt` let in, or one marked `Private` (`c.set(Private)` in your
+It never serves or keeps a request with `Authorization`, `X-API-Key`, a
+`Cookie` or `Range`, one `Jwt` let in, or one marked `Private` (`c.set(Private)` in your
 own authentication). It does not keep answers other than `2xx`, `206`,
 answers that set a cookie, carry `Cache-Control` `no-store`, `private` or
 `no-cache`, a `Content-Encoding` or a `Vary`, streams and files, or answers
