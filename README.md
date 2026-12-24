@@ -115,7 +115,7 @@ Rust apps can share one Redis.
 
 ```toml
 [dependencies]
-goichi = "0.0.13"
+goichi = "0.0.14"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde_json = "1"
 ```
@@ -590,7 +590,7 @@ user information, `\`, `@`, `%` and non-ASCII characters in the authority. Only
 Enable the `tls` feature and serve TLS yourself, no proxy needed:
 
 ```toml
-goichi = { version = "0.0.13", features = ["tls"] }
+goichi = { version = "0.0.14", features = ["tls"] }
 ```
 
 ```rust
@@ -770,7 +770,7 @@ hold a worker for seconds; set depth and complexity limits on the schema
 ## HTTP client
 
 ```toml
-goichi = { version = "0.0.13", features = ["httpclient-tls"] }   # or "httpclient" for http:// only
+goichi = { version = "0.0.14", features = ["httpclient-tls"] }   # or "httpclient" for http:// only
 ```
 
 ```rust
@@ -941,7 +941,7 @@ build a `StreamableHttpService` with your `allowed_hosts` and pass it to
 Enable the `grpc` feature and hand `app.grpc` any tonic service:
 
 ```toml
-goichi = { version = "0.0.13", features = ["grpc"] }
+goichi = { version = "0.0.14", features = ["grpc"] }
 tonic = "0.14"
 ```
 
@@ -968,7 +968,7 @@ Enable the `connect` feature and serve a router built with the official
 code with `connectrpc-build`:
 
 ```toml
-goichi = { version = "0.0.13", features = ["connect"] }
+goichi = { version = "0.0.14", features = ["connect"] }
 connectrpc = "0.10"
 ```
 
