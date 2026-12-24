@@ -8,6 +8,14 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- **A request could name two hosts**: one in its target (`GET http://a/ HTTP/1.1`, or `:authority`
+  over HTTP/2) and one in `Host`. `Cache` kept the answer under the second, so a handler that
+  builds links from `c.uri().authority()` could have links to another host kept for everybody.
+  `Host` names the host of the target now, as RFC 9112 asks, and a request with two `Host`
+  headers gets `400`. On an older version read the host from `Host` where it is there.
+
 ## [0.0.16] - 2026-12-24
 
 ### Security

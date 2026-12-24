@@ -1,0 +1,81 @@
+//! A request names one host, whichever place middleware and handlers read.
+
+mod common;
+
+use std::net::SocketAddr;
+
+use goichi::middleware::Cache;
+use goichi::{App, Context, Response, Result};
+use http_body_util::{BodyExt, Empty};
+use hyper::body::Bytes;
+use hyper::client::conn::http2;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+async fn links(c: Context) -> Result<Response> {
+    let target = c.uri().authority().map(|a| a.host().to_owned());
+    let header = c.header("host").map(str::to_owned);
+    c.text(format!(
+        "{} {}",
+        target.is_none_or(|t| Some(t) == header),
+        header.unwrap_or_default()
+    ))
+}
+
+async fn app() -> SocketAddr {
+    let mut app = App::new();
+    app.wrap(Cache::new());
+    app.get("/", links);
+    common::start(app).await
+}
+
+async fn get(addr: SocketAddr, target: &str, hosts: &[&str]) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut req = format!("GET {target} HTTP/1.1\r\nConnection: close\r\n");
+    for host in hosts {
+        req.push_str(&format!("Host: {host}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).await.unwrap();
+    raw
+}
+
+#[tokio::test]
+async fn the_target_wins_over_the_host_header() {
+    let addr = app().await;
+    let attack = get(addr, "http://evil/", &["victim"]).await;
+    assert!(attack.ends_with("true evil"), "{attack}");
+    let attack = get(addr, "http://user@evil/", &["victim"]).await;
+    assert!(attack.ends_with("true evil"), "{attack}");
+    let victim = get(addr, "/", &["victim"]).await;
+    assert!(victim.contains("x-cache: MISS"), "{victim}");
+    assert!(victim.ends_with("true victim"), "{victim}");
+}
+
+#[tokio::test]
+async fn two_host_headers_are_refused() {
+    let addr = app().await;
+    let raw = get(addr, "/", &["victim", "evil"]).await;
+    assert!(raw.starts_with("HTTP/1.1 400"), "{raw}");
+    assert!(raw.contains("x-content-type-options"), "{raw}");
+}
+
+#[tokio::test]
+async fn the_authority_wins_over_http2() {
+    let addr = app().await;
+    let io = TokioIo::new(TcpStream::connect(addr).await.unwrap());
+    let (mut client, conn) = http2::handshake(TokioExecutor::new(), io).await.unwrap();
+    tokio::spawn(conn);
+    let req = hyper::Request::get("http://evil/")
+        .header("host", "victim")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let res = client.send_request(req).await.unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body, "true evil");
+    let victim = get(addr, "/", &["victim"]).await;
+    assert!(victim.contains("x-cache: MISS"), "{victim}");
+}
