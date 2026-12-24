@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.16] - 2026-12-24
+
 ### Security
 
 - `Cache` leaves a request with an `X-API-Key` header alone, as it does one with
