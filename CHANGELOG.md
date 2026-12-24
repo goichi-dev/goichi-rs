@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.15] - 2026-12-24
+
 ### Security
 
 - **A path could pass a check made for another path and then reach it behind the proxy**:
