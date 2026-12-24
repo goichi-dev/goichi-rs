@@ -448,7 +448,7 @@ fn default_scope(c: &Context, trusted: &[Cidr]) -> String {
 
 /// Reads the header as a structured-field string, or as a bare token for
 /// clients that send one unquoted.
-fn parse_key(raw: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn parse_key(raw: &[u8]) -> Option<Vec<u8>> {
     let v = raw.trim_ascii();
     let key = if v.len() >= 2 && v[0] == b'"' && v[v.len() - 1] == b'"' {
         let inner = &v[1..v.len() - 1];
@@ -568,7 +568,7 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-struct Answer {
+pub(crate) struct Answer {
     fingerprint: [u8; 32],
     status: u16,
     content_type: Vec<u8>,
@@ -577,7 +577,7 @@ struct Answer {
 }
 
 impl Answer {
-    fn encode(&self) -> Bytes {
+    pub(crate) fn encode(&self) -> Bytes {
         let mut b = Vec::with_capacity(
             1 + 32 + 30 + self.content_type.len() + self.location.len() + self.body.len(),
         );
@@ -592,7 +592,7 @@ impl Answer {
         b.into()
     }
 
-    fn decode(b: &Bytes) -> Option<Self> {
+    pub(crate) fn decode(b: &Bytes) -> Option<Self> {
         if b.len() < 33 || b[0] != 1 {
             return None;
         }

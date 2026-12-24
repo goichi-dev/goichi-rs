@@ -1,0 +1,90 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: '41 20 * * 6'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: how long to fuzz each target
+        default: '300'
+  pull_request:
+    paths:
+      - fuzz/**
+      - src/fuzzing.rs
+      - .github/workflows/fuzz.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      SECONDS_EACH: ${{ inputs.seconds || (github.event_name == 'pull_request' && '20') || '300' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly
+
+      - name: cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: restore and keep the corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+
+      - name: build
+        run: cargo +nightly fuzz build
+
+      # The log is public, so it names what broke and never the input.
+      # GOICHI_FUZZ_SECS=60 cargo test --release --lib fuzzing finds it again.
+      - name: fuzz
+        run: |
+          failed=0
+          for target in $(cargo +nightly fuzz list); do
+            mkdir -p "fuzz/corpus/$target"
+            log="$RUNNER_TEMP/$target.log"
+            if cargo +nightly fuzz run "$target" -- -max_total_time="$SECONDS_EACH" -max_len=4096 -timeout=10 -rss_limit_mb=4096 > "$log" 2>&1; then
+              echo "$target: ok, $(grep -aoE '^Done [0-9]+ runs' "$log" || true)"
+            else
+              failed=1
+              echo "::error::$target failed"
+              grep -aE 'panicked at|^SUMMARY: ' -A 1 "$log" | grep -avE '^ *(left|right): |Base64|^--' | cut -c1-200 || true
+            fi
+          done
+          exit "$failed"
+
+  report:
+    needs: fuzz
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: open an issue unless one is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          open=$(gh issue list -R "$REPO" --label fuzz-failure --state open --json number --jq '.[0].number // empty')
+          if [ -z "$open" ]; then
+            gh issue create -R "$REPO" --label fuzz-failure \
+              --title "The weekly fuzz run failed" \
+              --body "A fuzz target found an input that breaks what it checks, or the run itself failed: $RUN_URL"
+          fi

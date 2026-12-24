@@ -16,3 +16,7 @@
 *~
 Thumbs.db
 desktop.ini
+
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts

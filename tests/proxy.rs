@@ -492,3 +492,28 @@ async fn a_request_whose_client_left_is_not_counted_as_active() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(send(addr, "GET", "/api/x", &[]).await.body, "slow");
 }
+
+#[tokio::test]
+async fn a_path_cannot_hide_from_a_check_in_front_of_the_upstream() {
+    let up = upstream("a").await;
+    let mut app = App::new();
+    app.wrap(|c: Context, next: goichi::Next| async move {
+        if c.path().starts_with("/api/admin") {
+            return c.status(goichi::StatusCode::FORBIDDEN).text("refused");
+        }
+        Ok(next.run(c).await)
+    });
+    app.proxy("/api", Proxy::builder([url(up)]).build());
+    let addr = start(app).await;
+    for path in ["/api/admin", "/api/%61dmin", "/api/x/%2e%2e/admin"] {
+        assert_eq!(send(addr, "GET", path, &[]).await.status, 403, "{path}");
+    }
+    for path in [
+        "/api/%%361dmin",
+        "/api/%6%31dmin",
+        "/api/%2%65%2%65/api/admin",
+    ] {
+        let res = send(addr, "GET", path, &[]).await;
+        assert!(res.body.contains(" /api/%25"), "{path}: {}", res.body);
+    }
+}

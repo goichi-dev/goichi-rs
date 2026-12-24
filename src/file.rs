@@ -25,7 +25,7 @@ enum Source {
     Memory(Bytes),
 }
 
-enum ByteRange {
+pub(crate) enum ByteRange {
     Ignore,
     Unsatisfiable,
     Range(u64, u64),
@@ -354,7 +354,7 @@ fn if_range_matches(if_range: Option<&str>, modified: Option<SystemTime>) -> boo
     }
 }
 
-fn parse_range(value: &str, size: u64) -> ByteRange {
+pub(crate) fn parse_range(value: &str, size: u64) -> ByteRange {
     let Some(spec) = value.strip_prefix("bytes=") else {
         return ByteRange::Ignore;
     };

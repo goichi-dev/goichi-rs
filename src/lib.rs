@@ -35,6 +35,9 @@ mod docs;
 mod error;
 mod file;
 mod forwarded;
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod fuzzing;
 #[cfg(feature = "graphql")]
 mod graphql;
 #[cfg(feature = "httpclient")]
