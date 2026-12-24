@@ -136,7 +136,7 @@ macro_rules! registration {
             {
                 let handler: BoxHandler = Arc::new(move |c| Box::pin(handler(c)) as BoxFuture<_>);
                 let id = self.add(Some(method), path, handler);
-                Route { parent: self, id }
+                Route::new(self, id)
             }
 
             /// Registers a WebSocket endpoint at `path`. The upgrade request
@@ -151,7 +151,7 @@ macro_rules! registration {
                 Fut: Future<Output = ()> + Send + 'static,
             {
                 let id = self.add(Some(Method::GET), path, crate::ws::handler(handler));
-                let route = Route { parent: self, id };
+                let route = Route::new(self, id);
                 route.hide_doc()
             }
 
@@ -165,7 +165,7 @@ macro_rules! registration {
             {
                 let handler: BoxHandler = Arc::new(move |c| Box::pin(handler(c)) as BoxFuture<_>);
                 let id = self.add(None, path, handler);
-                Route { parent: self, id }.hide_doc()
+                Route::new(self, id).hide_doc()
             }
 
             /// Mounts a `tower` service, such as a tonic gRPC server or
@@ -192,7 +192,7 @@ macro_rules! registration {
             {
                 let path = format!("{}/*rest", prefix.trim_end_matches('/'));
                 let id = self.add(None, &path, crate::mount::handler(service));
-                Route { parent: self, id }.hide_doc()
+                Route::new(self, id).hide_doc()
             }
 
             /// Serves a GraphQL schema: `POST path` executes JSON requests and
@@ -200,7 +200,8 @@ macro_rules! registration {
             /// the app's middleware; `Claims` and `RequestIdValue` set by it
             /// are added to the request data, so resolvers read them with
             /// `ctx.data_opt::<Claims>()`. The explorer page itself is
-            /// exempt from auth. Requests must be `application/json`, which
+            /// exempt from auth; other middleware given to `wrap` on the
+            /// returned route runs for it too. Requests must be `application/json`, which
             /// keeps plain HTML forms from posting queries cross-site.
             #[cfg(feature = "graphql")]
             pub fn graphql<E: async_graphql::Executor>(
@@ -209,15 +210,10 @@ macro_rules! registration {
                 executor: E,
             ) -> Route<'_, Self> {
                 let page = crate::graphql::page(&join("", path));
-                let id = self.add(Some(Method::GET), path, page);
-                Route {
-                    parent: &mut *self,
-                    id,
-                }
-                .no_auth()
-                .hide_doc();
-                let id = self.add(Some(Method::POST), path, crate::graphql::execute(executor));
-                Route { parent: self, id }.hide_doc()
+                let first = self.add(Some(Method::GET), path, page);
+                Route::new(&mut *self, first).no_auth();
+                let last = self.add(Some(Method::POST), path, crate::graphql::execute(executor));
+                Route::span(self, first, last).hide_doc()
             }
 
             /// Serves a Model Context Protocol server over Streamable HTTP at
@@ -259,24 +255,20 @@ macro_rules! registration {
                 M: rmcp::transport::streamable_http_server::SessionManager,
             {
                 let id = self.add(None, path, crate::mount::handler(service));
-                Route { parent: self, id }.hide_doc()
+                Route::new(self, id).hide_doc()
             }
 
             /// Forwards every request under `prefix` (the prefix itself
             /// included) to `proxy`'s upstreams, behind the app's middleware.
-            /// Left out of the API reference.
+            /// Options set on the returned route, such as `wrap`, apply to the
+            /// prefix and to everything under it. Left out of the API reference.
             #[cfg(feature = "proxy")]
             pub fn proxy(&mut self, prefix: &str, proxy: crate::proxy::Proxy) -> Route<'_, Self> {
                 let prefix = prefix.trim_end_matches('/');
                 let exact = if prefix.is_empty() { "/" } else { prefix };
-                let id = self.add(None, exact, proxy.handler());
-                Route {
-                    parent: &mut *self,
-                    id,
-                }
-                .hide_doc();
-                let id = self.add(None, &format!("{prefix}/*rest"), proxy.handler());
-                Route { parent: self, id }.hide_doc()
+                let first = self.add(None, exact, proxy.handler());
+                let last = self.add(None, &format!("{prefix}/*rest"), proxy.handler());
+                Route::span(self, first, last).hide_doc()
             }
 
             /// Serves a tonic gRPC service at `/<package.Service>/*`, behind the
@@ -316,11 +308,7 @@ macro_rules! registration {
                 let service = connectrpc::ConnectRpcService::new(router);
                 for path in paths {
                     let id = self.add(None, &path, crate::mount::handler(service.clone()));
-                    Route {
-                        parent: &mut *self,
-                        id,
-                    }
-                    .hide_doc();
+                    Route::new(&mut *self, id).hide_doc();
                 }
                 self
             }

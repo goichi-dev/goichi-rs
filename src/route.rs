@@ -1,4 +1,4 @@
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, RangeInclusive};
 use std::sync::Arc;
 
 use hyper::{Method, StatusCode};
@@ -81,8 +81,23 @@ pub(crate) struct GroupEntry {
 /// also derefs to the app or group it came from, so registration can go on
 /// in the same chain.
 pub struct Route<'a, P> {
-    pub(crate) parent: &'a mut P,
-    pub(crate) id: usize,
+    parent: &'a mut P,
+    ids: RangeInclusive<usize>,
+}
+
+impl<'a, P> Route<'a, P> {
+    pub(crate) fn new(parent: &'a mut P, id: usize) -> Self {
+        Self::span(parent, id, id)
+    }
+
+    /// The routes `first` to `last` of one registration: every option set
+    /// on it, such as a middleware, applies to all of them.
+    pub(crate) fn span(parent: &'a mut P, first: usize, last: usize) -> Self {
+        Self {
+            parent,
+            ids: first..=last,
+        }
+    }
 }
 
 impl<P> Deref for Route<'_, P> {
@@ -106,7 +121,9 @@ macro_rules! route_options {
             /// `middleware::Jwt`.
             pub fn no_auth(self) -> Self {
                 let $app = &mut *self.parent;
-                $get.routes[self.id].info.no_auth = true;
+                for route in &mut $get.routes[self.ids.clone()] {
+                    route.info.no_auth = true;
+                }
                 self
             }
 
@@ -114,9 +131,10 @@ macro_rules! route_options {
             /// and group middleware.
             pub fn wrap(self, middleware: impl Middleware) -> Self {
                 let $app = &mut *self.parent;
-                $get.routes[self.id]
-                    .middleware
-                    .push(Arc::new(middleware) as BoxMiddleware);
+                let middleware: BoxMiddleware = Arc::new(middleware);
+                for route in &mut $get.routes[self.ids.clone()] {
+                    route.middleware.push(middleware.clone());
+                }
                 self
             }
 
@@ -142,14 +160,20 @@ macro_rules! route_options {
             /// A one-line summary for the API reference.
             pub fn summary(self, summary: impl Into<String>) -> Self {
                 let $app = &mut *self.parent;
-                $get.routes[self.id].info.summary = Some(summary.into());
+                let summary = summary.into();
+                for route in &mut $get.routes[self.ids.clone()] {
+                    route.info.summary = Some(summary.clone());
+                }
                 self
             }
 
             /// A longer description for the API reference.
             pub fn description(self, description: impl Into<String>) -> Self {
                 let $app = &mut *self.parent;
-                $get.routes[self.id].info.description = Some(description.into());
+                let description = description.into();
+                for route in &mut $get.routes[self.ids.clone()] {
+                    route.info.description = Some(description.clone());
+                }
                 self
             }
 
@@ -160,17 +184,19 @@ macro_rules! route_options {
                 S: Into<String>,
             {
                 let $app = &mut *self.parent;
-                $get.routes[self.id]
-                    .info
-                    .tags
-                    .extend(tags.into_iter().map(Into::into));
+                let tags: Vec<String> = tags.into_iter().map(Into::into).collect();
+                for route in &mut $get.routes[self.ids.clone()] {
+                    route.info.tags.extend_from_slice(&tags);
+                }
                 self
             }
 
             /// Documents the JSON request body as `T`.
             pub fn request<T: JsonSchema + ?Sized>(self) -> Self {
                 let $app = &mut *self.parent;
-                $get.routes[self.id].info.request = Some(schema_of::<T>());
+                for route in &mut $get.routes[self.ids.clone()] {
+                    route.info.request = Some(schema_of::<T>());
+                }
                 self
             }
 
@@ -182,24 +208,27 @@ macro_rules! route_options {
             /// Documents a JSON response of type `T` with the given status.
             pub fn response_at<T: JsonSchema + ?Sized>(self, status: StatusCode) -> Self {
                 let $app = &mut *self.parent;
-                $get.routes[self.id]
-                    .info
-                    .responses
-                    .push((status, Some(schema_of::<T>())));
+                for route in &mut $get.routes[self.ids.clone()] {
+                    route.info.responses.push((status, Some(schema_of::<T>())));
+                }
                 self
             }
 
             /// Documents a response with the given status and no body.
             pub fn response_empty(self, status: StatusCode) -> Self {
                 let $app = &mut *self.parent;
-                $get.routes[self.id].info.responses.push((status, None));
+                for route in &mut $get.routes[self.ids.clone()] {
+                    route.info.responses.push((status, None));
+                }
                 self
             }
 
             /// Leaves this route out of the API reference.
             pub fn hide_doc(self) -> Self {
                 let $app = &mut *self.parent;
-                $get.routes[self.id].info.hidden = true;
+                for route in &mut $get.routes[self.ids.clone()] {
+                    route.info.hidden = true;
+                }
                 self
             }
         }

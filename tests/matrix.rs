@@ -1,0 +1,707 @@
+//! Every way to serve a request, behind every way to guard it: whatever a
+//! client without permission sends, the code behind the guard never runs. The
+//! tests count the calls themselves and do not trust the status alone.
+mod common;
+#[path = "grpc/echo.rs"]
+mod grpc_echo;
+
+#[allow(
+    dead_code,
+    unused_imports,
+    unused_qualifications,
+    clippy::all,
+    non_camel_case_types
+)]
+mod connect_echo {
+    include!("connect/echo.mod.rs");
+}
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
+use bytes::Bytes;
+use common::start;
+use connect_echo::EchoExt;
+use futures_util::future::join_all;
+use goichi::middleware::{
+    Cache, Compress, Cors, Idempotency, Jwt, RateLimit, RequestId, Timeout, Webhook, WebhookScheme,
+};
+use goichi::proxy::Proxy;
+use goichi::sse::SseEvent;
+use goichi::ws::WebSocket;
+use goichi::{App, BoxFuture, Context, Middleware, Next, Response, Result, StatusCode};
+use http_body_util::Full;
+use hyper::body::Incoming;
+use rmcp::ServerHandler;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const SECRET: &str = "0123456789abcdef0123456789abcdef";
+const ANSWER: &str = "only-for-permitted-clients";
+
+#[derive(Clone, Default)]
+struct Hits(Arc<AtomicUsize>);
+
+impl Hits {
+    fn add(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Clone)]
+struct Tower(Hits);
+
+impl tower_service::Service<hyper::Request<Incoming>> for Tower {
+    type Response = hyper::Response<Full<Bytes>>;
+    type Error = Infallible;
+    type Future = std::future::Ready<std::result::Result<Self::Response, Infallible>>;
+
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Infallible>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _: hyper::Request<Incoming>) -> Self::Future {
+        self.0.add();
+        std::future::ready(Ok(hyper::Response::new(Full::new(ANSWER.into()))))
+    }
+}
+
+struct Query(Hits);
+
+#[Object]
+impl Query {
+    async fn secret(&self) -> &str {
+        self.0.add();
+        ANSWER
+    }
+}
+
+struct Grpc(Hits);
+
+#[tonic::async_trait]
+impl grpc_echo::echo_server::Echo for Grpc {
+    async fn say(
+        &self,
+        _: tonic::Request<grpc_echo::SayRequest>,
+    ) -> std::result::Result<tonic::Response<grpc_echo::SayReply>, tonic::Status> {
+        self.0.add();
+        Ok(tonic::Response::new(grpc_echo::SayReply {
+            text: ANSWER.into(),
+            user: String::new(),
+        }))
+    }
+}
+
+struct Connect(Hits);
+
+impl connect_echo::Echo for Connect {
+    #[allow(refining_impl_trait)]
+    async fn say(
+        &self,
+        _: connectrpc::RequestContext,
+        _: connectrpc::ServiceRequest<'_, connect_echo::SayRequest>,
+    ) -> connectrpc::ServiceResult<connect_echo::SayReply> {
+        self.0.add();
+        Ok(connect_echo::SayReply {
+            text: ANSWER.into(),
+            ..Default::default()
+        }
+        .into())
+    }
+}
+
+#[derive(Clone)]
+struct Mcp;
+
+impl ServerHandler for Mcp {}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Served {
+    Get,
+    Post,
+    Any,
+    Param,
+    CatchAll,
+    Sse,
+    Ws,
+    Mount,
+    MountRoot,
+    Proxy,
+    ProxyRoot,
+    ProxyWs,
+    GraphQl,
+    Grpc,
+    Connect,
+    Mcp,
+}
+
+const SERVED: [Served; 16] = [
+    Served::Get,
+    Served::Post,
+    Served::Any,
+    Served::Param,
+    Served::CatchAll,
+    Served::Sse,
+    Served::Ws,
+    Served::Mount,
+    Served::MountRoot,
+    Served::Proxy,
+    Served::ProxyRoot,
+    Served::ProxyWs,
+    Served::GraphQl,
+    Served::Grpc,
+    Served::Connect,
+    Served::Mcp,
+];
+
+/// Where the guard is put.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    App,
+    Group,
+    Route,
+}
+
+const PLACES: [Place; 3] = [Place::App, Place::Group, Place::Route];
+
+#[derive(Clone)]
+struct Layer(Arc<dyn Middleware>);
+
+impl Middleware for Layer {
+    fn call(&self, c: Context, next: Next) -> BoxFuture<Result<Response>> {
+        self.0.call(c, next)
+    }
+}
+
+fn layer(middleware: impl Middleware) -> Layer {
+    Layer(Arc::new(middleware))
+}
+
+macro_rules! serve_on {
+    ($on:expr, $served:expr, $hits:expr, $upstream:expr, $layers:expr) => {{
+        let (hits, layers): (Hits, Vec<Layer>) = ($hits, $layers);
+        let answer = move |c: Context| {
+            hits.add();
+            async move { c.text(ANSWER) }
+        };
+        let hits: Hits = $hits;
+        macro_rules! wrapped {
+            ($route:expr) => {{
+                let mut route = $route;
+                for layer in layers {
+                    route = route.wrap(layer);
+                }
+                let _ = route;
+            }};
+        }
+        match $served {
+            Served::Get => wrapped!($on.get("/get", answer)),
+            Served::Post => wrapped!($on.post("/post", answer)),
+            Served::Any => wrapped!($on.any("/any", answer)),
+            Served::Param => wrapped!($on.any("/item/:id", answer)),
+            Served::CatchAll => wrapped!($on.any("/files/*path", answer)),
+            Served::Sse => {
+                wrapped!(
+                    $on.get("/events", move |c: Context| {
+                        hits.add();
+                        async move {
+                            c.sse(|s| async move { Ok(s.send(&SseEvent::data(ANSWER)).await?) })
+                        }
+                    })
+                )
+            }
+            Served::Ws => wrapped!($on.ws("/socket", move |_: Context, mut ws: WebSocket| {
+                hits.add();
+                async move {
+                    let _ = ws.send(ANSWER).await;
+                }
+            })),
+            Served::Mount | Served::MountRoot => wrapped!($on.mount("/svc", Tower(hits))),
+            Served::Proxy | Served::ProxyRoot | Served::ProxyWs => {
+                wrapped!($on.proxy("/api", Proxy::builder([$upstream]).build()))
+            }
+            Served::GraphQl => wrapped!($on.graphql(
+                "/graphql",
+                Schema::new(Query(hits), EmptyMutation, EmptySubscription)
+            )),
+            Served::Grpc => {
+                wrapped!($on.grpc(grpc_echo::echo_server::EchoServer::new(Grpc(hits))))
+            }
+            Served::Mcp => wrapped!($on.mcp("/mcp", move || {
+                hits.add();
+                Mcp
+            })),
+            Served::Connect => {
+                $on.connect(Arc::new(Connect(hits)).register(connectrpc::Router::new()));
+            }
+        }
+    }};
+}
+
+async fn upstream(hits: Hits) -> SocketAddr {
+    let mut app = App::new();
+    let count = hits.clone();
+    app.ws("/api/socket", move |_: Context, mut ws: WebSocket| {
+        count.add();
+        async move {
+            let _ = ws.send(ANSWER).await;
+        }
+    });
+    app.any("/*path", move |c: Context| {
+        hits.add();
+        async move { c.text(ANSWER) }
+    });
+    start(app).await
+}
+
+struct Target {
+    addr: SocketAddr,
+    hits: Hits,
+}
+
+async fn target(served: Served, place: Place, layers: &[Layer]) -> Target {
+    let hits = Hits::default();
+    let up = format!("http://{}", upstream(hits.clone()).await);
+    let mut app = App::new();
+    match place {
+        Place::App => {
+            for layer in layers {
+                app.wrap(layer.clone());
+            }
+            serve_on!(app, served, hits.clone(), up, Vec::new());
+        }
+        Place::Group => {
+            let mut group = app.group("/");
+            for layer in layers {
+                group.wrap(layer.clone());
+            }
+            serve_on!(group, served, hits.clone(), up, Vec::new());
+        }
+        Place::Route => serve_on!(app, served, hits.clone(), up, layers.to_vec()),
+    }
+    Target {
+        addr: start(app).await,
+        hits,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Req {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Req {
+    /// A request that reaches the code behind `served` when nothing guards it.
+    fn to(served: Served) -> Self {
+        let upgrade = [
+            ("Upgrade", "websocket"),
+            ("Connection", "Upgrade"),
+            ("Sec-WebSocket-Version", "13"),
+            ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+        ];
+        let json = ("Content-Type", "application/json");
+        let (method, path, headers, body): (_, _, Vec<(&str, &str)>, &[u8]) = match served {
+            Served::Get => ("GET", "/get", vec![], b""),
+            Served::Post => ("POST", "/post", vec![json], b"{}"),
+            Served::Any => ("POST", "/any", vec![json], b"{}"),
+            Served::Param => ("GET", "/item/7", vec![], b""),
+            Served::CatchAll => ("GET", "/files/a/b", vec![], b""),
+            Served::Sse => ("GET", "/events", vec![], b""),
+            Served::Ws => ("GET", "/socket", upgrade.to_vec(), b""),
+            Served::Mount => ("GET", "/svc/x", vec![], b""),
+            Served::MountRoot => ("GET", "/svc", vec![], b""),
+            Served::Proxy => ("GET", "/api/x", vec![], b""),
+            Served::ProxyRoot => ("GET", "/api", vec![], b""),
+            Served::ProxyWs => ("GET", "/api/socket", upgrade.to_vec(), b""),
+            Served::GraphQl => ("POST", "/graphql", vec![json], br#"{"query":"{ secret }"}"#),
+            Served::Grpc => (
+                "POST",
+                "/echo.Echo/Say",
+                vec![("Content-Type", "application/grpc"), ("TE", "trailers")],
+                b"\0\0\0\0\x04\x0a\x02hi",
+            ),
+            Served::Connect => ("POST", "/echo.Echo/Say", vec![json], br#"{"text":"hi"}"#),
+            Served::Mcp => (
+                "POST",
+                "/mcp",
+                vec![json, ("Accept", "application/json, text/event-stream")],
+                br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+            ),
+        };
+        let mut req = Self {
+            method: method.into(),
+            path: path.into(),
+            headers: Vec::new(),
+            body: body.to_vec(),
+        };
+        for (name, value) in headers {
+            req = req.with(name, value);
+        }
+        req
+    }
+
+    /// Sets a header, replacing one of the same name.
+    fn with(mut self, name: &str, value: &str) -> Self {
+        self.headers.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    fn method(mut self, method: &str) -> Self {
+        self.method = method.into();
+        self
+    }
+
+    fn path(mut self, path: String) -> Self {
+        self.path = path;
+        self
+    }
+
+    fn preflight(self) -> Self {
+        self.method("OPTIONS")
+            .with("Origin", "https://app.example")
+            .with("Access-Control-Request-Method", "POST")
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut head = format!(
+            "{} {} HTTP/1.1\r\nHost: localhost\r\n",
+            self.method, self.path
+        );
+        for (name, value) in &self.headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if !self
+            .headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("connection"))
+        {
+            head.push_str("Connection: close\r\n");
+        }
+        head.push_str(&format!("Content-Length: {}\r\n\r\n", self.body.len()));
+        let mut out = head.into_bytes();
+        out.extend_from_slice(&self.body);
+        out
+    }
+}
+
+struct Answer {
+    status: u16,
+    raw: String,
+}
+
+fn is_complete(method: &str, raw: &[u8]) -> bool {
+    let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+    let bodyless = head.starts_with("http/1.1 101") || head.starts_with("http/1.1 204");
+    if bodyless || method == "HEAD" {
+        return true;
+    }
+    let body = &raw[end + 4..];
+    if head.contains("transfer-encoding: chunked") {
+        return body.ends_with(b"0\r\n\r\n");
+    }
+    head.lines()
+        .find_map(|l| l.strip_prefix("content-length: "))
+        .is_some_and(|n| n.trim().parse::<usize>().is_ok_and(|n| body.len() >= n))
+}
+
+async fn fire(addr: SocketAddr, req: &Req) -> Answer {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(&req.bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 8192];
+    let read = async {
+        while !is_complete(&req.method, &raw) {
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => raw.extend_from_slice(&buf[..n]),
+            }
+        }
+    };
+    let done = tokio::time::timeout(Duration::from_secs(5), read).await;
+    assert!(done.is_ok(), "no whole answer to {req:?}: {raw:?}");
+    let raw = String::from_utf8_lossy(&raw).into_owned();
+    Answer {
+        status: raw.get(9..12).and_then(|s| s.parse().ok()).unwrap_or(0),
+        raw,
+    }
+}
+
+fn token_for(jwt: &Jwt, lifetime: i64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    jwt.sign(&serde_json::json!({ "sub": "ichi", "exp": now + lifetime }))
+        .unwrap()
+}
+
+fn bearer() -> String {
+    format!("Bearer {}", token_for(&Jwt::new(SECRET), 600))
+}
+
+/// What a client without permission may send to the route `good` reaches.
+fn attacks(good: &Req) -> Vec<Req> {
+    let mut out = vec![good.clone(), good.clone().preflight()];
+    for method in [
+        "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "PROPFIND",
+    ] {
+        out.push(good.clone().method(method));
+        out.push(good.clone().preflight().method(method));
+    }
+    for (name, value) in [
+        ("X-HTTP-Method-Override", "GET"),
+        ("X-Original-URL", "/open"),
+        ("X-Rewrite-URL", "/open"),
+        ("X-Forwarded-For", "127.0.0.1"),
+        ("X-Forwarded-Proto", "https"),
+        ("Content-Type", "application/grpc"),
+        ("Content-Type", "application/grpc-web+proto"),
+        ("Accept-Encoding", "gzip"),
+        ("Range", "bytes=0-10"),
+        ("Cookie", "token=x"),
+        ("Idempotency-Key", "\"matrix\""),
+    ] {
+        out.push(good.clone().with(name, value));
+        out.push(good.clone().preflight().with(name, value));
+    }
+    let path = &good.path;
+    let escaped = format!("/%{:02x}{}", path.as_bytes()[1], &path[2..]);
+    for path in [
+        format!("{path}/"),
+        format!("/{path}"),
+        format!("{path}//"),
+        format!("/.{path}"),
+        format!("/open/..{path}"),
+        format!("/open/%2e%2e{path}"),
+        format!("http://localhost{path}"),
+        format!("{path}?no_auth=1"),
+        path.to_ascii_uppercase(),
+        escaped,
+    ] {
+        out.push(good.clone().path(path.clone()));
+        out.push(good.clone().preflight().path(path));
+    }
+    out
+}
+
+/// Requests with a credential that is not a valid one.
+fn forged(good: &Req) -> Vec<Req> {
+    let valid = token_for(&Jwt::new(SECRET), 600);
+    let other = token_for(&Jwt::new("fedcba9876543210fedcba9876543210"), 600);
+    let expired = token_for(&Jwt::new(SECRET), -60);
+    let payload = valid.split('.').nth(1).unwrap();
+    let signature = valid.rsplit('.').next().unwrap();
+    let mut out = Vec::new();
+    for value in [
+        String::new(),
+        "Bearer".into(),
+        "Bearer ".into(),
+        "Bearer null".into(),
+        "Basic aWNoaTppY2hp".into(),
+        format!("Token {valid}"),
+        format!("Bearer {other}"),
+        format!("Bearer {expired}"),
+        format!("Bearer eyJhbGciOiJub25lIn0.{payload}."),
+        format!("Bearer eyJhbGciOiJub25lIn0.{payload}.{signature}"),
+        format!("Bearer {}", &valid[..valid.len() - 4]),
+        format!("Bearer {valid}.x"),
+    ] {
+        out.push(good.clone().with("Authorization", &value));
+        out.push(good.clone().preflight().with("Authorization", &value));
+    }
+    for name in ["token", "access_token", "jwt"] {
+        out.push(good.clone().path(format!("{}?{name}={valid}", good.path)));
+        out.push(good.clone().with("Cookie", &format!("{name}={valid}")));
+    }
+    out
+}
+
+fn placed(served: Served, place: Place) -> bool {
+    !(served == Served::Connect && place == Place::Route)
+}
+
+async fn permitted(t: &Target, req: &Req, what: &str) {
+    let before = t.hits.count();
+    let answer = fire(t.addr, req).await;
+    for _ in 0..200 {
+        if t.hits.count() > before {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "{what}: a permitted request did not get through: {}",
+        answer.raw
+    );
+}
+
+async fn refused(t: &Target, attacks: &[Req], what: &str) {
+    let before = t.hits.count();
+    for req in attacks {
+        let answer = fire(t.addr, req).await;
+        let sent = || format!("{what}: {} {} {:?}", req.method, req.path, req.headers);
+        assert_eq!(t.hits.count(), before, "{}\n{}", sent(), answer.raw);
+        assert!(!answer.raw.contains(ANSWER), "{}\n{}", sent(), answer.raw);
+        assert!(answer.status >= 200, "{}\n{}", sent(), answer.raw);
+        assert!(
+            answer.raw.contains("x-content-type-options: nosniff"),
+            "{}\n{}",
+            sent(),
+            answer.raw
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(t.hits.count(), before, "{what}: a refused request ran late");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_a_valid_token_nothing_runs() {
+    for place in PLACES {
+        join_all(
+            SERVED
+                .iter()
+                .filter(|s| placed(**s, place))
+                .map(|&served| async move {
+                    let what = format!("{served:?} behind Jwt on {place:?}");
+                    let t = target(served, place, &[layer(Jwt::new(SECRET))]).await;
+                    let good = Req::to(served);
+                    permitted(&t, &good.clone().with("Authorization", &bearer()), &what).await;
+                    refused(&t, &attacks(&good), &what).await;
+                    refused(&t, &forged(&good), &what).await;
+                }),
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_middleware_does_not_open_the_guard() {
+    let jwt = || layer(Jwt::new(SECRET));
+    let cors = || layer(Cors::new().allow_origins(["https://app.example"]));
+    let stacks: Vec<(&str, Vec<Layer>)> = vec![
+        ("Cors, Jwt", vec![cors(), jwt()]),
+        ("Jwt, Cors", vec![jwt(), cors()]),
+        ("Cache, Jwt", vec![layer(Cache::new()), jwt()]),
+        ("Jwt, Cache", vec![jwt(), layer(Cache::new())]),
+        ("Idempotency, Jwt", vec![layer(Idempotency::new()), jwt()]),
+        ("Jwt, Idempotency", vec![jwt(), layer(Idempotency::new())]),
+        (
+            "RequestId, Compress, Timeout, Jwt",
+            vec![
+                layer(RequestId::new()),
+                layer(Compress::new().min_size(0)),
+                layer(Timeout::new(Duration::from_secs(5))),
+                jwt(),
+            ],
+        ),
+    ];
+    for (name, layers) in &stacks {
+        join_all(SERVED.iter().map(|&served| async move {
+            let what = format!("{served:?} behind {name}");
+            let t = target(served, Place::App, layers).await;
+            let good = Req::to(served);
+            let allowed = good.clone().with("Authorization", &bearer());
+            permitted(&t, &allowed, &what).await;
+            if served != Served::Grpc && served != Served::Connect && served != Served::Mcp {
+                let keyed = allowed.with("Idempotency-Key", "\"matrix\"");
+                fire(t.addr, &keyed).await;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            refused(&t, &attacks(&good), &what).await;
+        }))
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spent_rate_limit_lets_nothing_through() {
+    for place in PLACES {
+        join_all(
+            SERVED
+                .iter()
+                .filter(|s| placed(**s, place))
+                .map(|&served| async move {
+                    let what = format!("{served:?} behind RateLimit on {place:?}");
+                    let limit = RateLimit::new(1, Duration::from_secs(3600));
+                    let t = target(served, place, &[layer(limit)]).await;
+                    let good = Req::to(served);
+                    permitted(&t, &good, &what).await;
+                    refused(&t, &attacks(&good), &what).await;
+                }),
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unsigned_webhook_runs_nothing() {
+    for place in PLACES {
+        join_all(
+            SERVED
+                .iter()
+                .filter(|s| placed(**s, place))
+                .map(|&served| async move {
+                    let what = format!("{served:?} behind Webhook on {place:?}");
+                    let guard = Webhook::new([SECRET]).scheme(WebhookScheme::github());
+                    let t = target(served, place, &[layer(guard)]).await;
+                    let good = Req::to(served);
+                    let zeros = format!("sha256={}", "0".repeat(64));
+                    refused(&t, &attacks(&good), &what).await;
+                    refused(
+                        &t,
+                        &attacks(&good.with("X-Hub-Signature-256", &zeros)),
+                        &what,
+                    )
+                    .await;
+                }),
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guard_that_refuses_or_panics_stops_every_protocol() {
+    async fn refuse(c: Context, _: Next) -> Result<Response> {
+        let mut res = c.text("no")?;
+        *res.status_mut() = StatusCode::FORBIDDEN;
+        Ok(res)
+    }
+    async fn panics(_: Context, _: Next) -> Result<Response> {
+        panic!("the guard broke");
+    }
+    for (name, guard) in [("a refusal", layer(refuse)), ("a panic", layer(panics))] {
+        for place in PLACES {
+            let guard = &guard;
+            join_all(
+                SERVED
+                    .iter()
+                    .filter(|s| placed(**s, place))
+                    .map(|&served| async move {
+                        let what = format!("{served:?} behind {name} on {place:?}");
+                        let t = target(served, place, std::slice::from_ref(guard)).await;
+                        let good = Req::to(served);
+                        refused(&t, &attacks(&good)[..12], &what).await;
+                    }),
+            )
+            .await;
+        }
+    }
+}

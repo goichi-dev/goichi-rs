@@ -8,6 +8,27 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- **A middleware given to `App::proxy(...).wrap(...)` did not run for the prefix itself**:
+  with `app.proxy("/api", p).wrap(Jwt::new(SECRET))`, a request for `/api` or `/api/` reached
+  the upstream without a token, while `/api/x` was refused. Every version with the proxy has
+  it. A middleware on the app or on a group was not affected. Options set on the returned
+  route now apply to the prefix and to everything under it.
+
+### Changed
+
+- A middleware given to `App::graphql(...).wrap(...)` runs for the explorer page too, not
+  only for queries. `Jwt` still leaves the page open.
+
+### Fixed
+
+- **A route with the parameter syntax of another router is refused** (behaviour change):
+  `/:id?`, `/:id<int>` and `/:a-:b` panic when they are registered, as in goichi (Go). The
+  whole text was taken as the name, so `param("id")` found nothing and the check on the type
+  was not made. The panic says what to write instead. A name with any of
+  `? + * : < > ( ) { }` in it is refused.
+
 ## [0.0.13] - 2026-12-23
 
 ### Security
