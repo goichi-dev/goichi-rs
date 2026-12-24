@@ -11,7 +11,8 @@ use hyper::header::{
 use hyper::{Method, StatusCode};
 use sha2::{Digest, Sha256};
 
-use crate::middleware::Claims;
+use crate::middleware::{Claims, kept};
+use crate::session::Session;
 use crate::{Body, BoxError, BoxFuture, Context, Middleware, Next, Response, Result};
 
 const DEFAULT_TTL: Duration = Duration::from_secs(30);
@@ -21,6 +22,7 @@ const DEFAULT_STORE_TIMEOUT: Duration = Duration::from_millis(100);
 const STORE_REST: Duration = Duration::from_secs(1);
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 const VALUE_VERSION: u8 = 1;
+const VALUE_HEADERS: u8 = 2; // as 1, with the kept headers before the body
 
 type KeyFn = dyn Fn(&Context) -> String + Send + Sync;
 
@@ -45,14 +47,17 @@ pub trait CacheStore: Send + Sync + 'static {
 
 /// Keeps successful responses in memory and serves them again until their
 /// TTL ends, marked `X-Cache: HIT` (a response that ran is `X-Cache: MISS`).
-/// Only the status, `Content-Type` and body are kept.
+/// Only the status, the body, `Location` and what says how to read the body
+/// are kept: `Content-Type`, `Content-Disposition`, `Content-Security-Policy`
+/// and `Content-Language`.
 ///
 /// A request carrying `Authorization`, `X-API-Key`, a `Cookie` or `Range`, or
 /// marked `Private`, is never served from or stored in the cache, since its
 /// response may belong to one user. A response is not stored when it is not
 /// `2xx`, is `206`, sets a cookie, carries `Cache-Control` `no-store`,
 /// `private` or `no-cache`, has a `Content-Encoding` or a `Vary` header, is
-/// streamed or a file, or is marked `Private`. Place `Compress` and `Cors`
+/// streamed or a file, is marked `Private`, or when the visitor's session
+/// changed. Place `Compress` and `Cors`
 /// outside `Cache` so they run on every response. Once `max_entries` or
 /// `max_bytes` is reached, new responses are not stored until expired ones
 /// are removed.
@@ -264,6 +269,7 @@ impl Middleware for Cache {
                 return Ok(e.response());
             }
 
+            let session = c.get::<Session>().cloned();
             let mut res = next.run(c).await;
             res.headers_mut()
                 .insert("x-cache", HeaderValue::from_static("MISS"));
@@ -278,6 +284,7 @@ impl Middleware for Cache {
                     .iter()
                     .any(|v| no_store(v.as_bytes()))
                 || res.extensions().get::<Private>().is_some()
+                || session.is_some_and(|s| s.changed())
             {
                 return Ok(res);
             }
@@ -287,6 +294,7 @@ impl Middleware for Cache {
             let entry = Entry {
                 status: status.as_u16(),
                 content_type: h.get(CONTENT_TYPE).cloned(),
+                headers: kept::keep(h, true),
                 body,
                 expires: now + inner.ttl,
             };
@@ -358,17 +366,23 @@ fn hex(bytes: &[u8]) -> String {
 pub(crate) struct Entry {
     status: u16,
     content_type: Option<HeaderValue>,
+    headers: Vec<u8>,
     body: Bytes,
     expires: Instant,
 }
 
 impl Entry {
+    fn size(&self) -> usize {
+        self.headers.len() + self.body.len()
+    }
+
     fn response(&self) -> Response {
         let mut res = Response::new(Body::from(self.body.clone()));
         *res.status_mut() = StatusCode::from_u16(self.status).unwrap_or(StatusCode::OK);
         if let Some(ct) = &self.content_type {
             res.headers_mut().insert(CONTENT_TYPE, ct.clone());
         }
+        kept::put(res.headers_mut(), &self.headers);
         res.headers_mut()
             .insert("x-cache", HeaderValue::from_static("HIT"));
         res
@@ -380,17 +394,26 @@ impl Entry {
             .as_ref()
             .map(|v| v.as_bytes())
             .unwrap_or_default();
-        let mut b = Vec::with_capacity(1 + 20 + ct.len() + self.body.len());
-        b.push(VALUE_VERSION);
+        let mut b = Vec::with_capacity(1 + 30 + ct.len() + self.headers.len() + self.body.len());
+        b.push(if self.headers.is_empty() {
+            VALUE_VERSION
+        } else {
+            VALUE_HEADERS
+        });
         uvarint(&mut b, u64::from(self.status));
         uvarint(&mut b, ct.len() as u64);
         b.extend_from_slice(ct);
+        if !self.headers.is_empty() {
+            uvarint(&mut b, self.headers.len() as u64);
+            b.extend_from_slice(&self.headers);
+        }
         b.extend_from_slice(&self.body);
         b.into()
     }
 
     pub(crate) fn decode(raw: &Bytes, expires: Instant) -> Option<Self> {
-        if raw.first() != Some(&VALUE_VERSION) {
+        let version = *raw.first()?;
+        if version != VALUE_VERSION && version != VALUE_HEADERS {
             return None;
         }
         let mut rest = &raw[1..];
@@ -402,7 +425,7 @@ impl Entry {
         if size > rest.len() {
             return None;
         }
-        let (ct, body) = rest.split_at(size);
+        let (ct, mut body) = rest.split_at(size);
         if ct.iter().any(|&b| b < 0x20 || b == 0x7f) {
             return None;
         }
@@ -411,9 +434,19 @@ impl Entry {
         } else {
             Some(HeaderValue::from_bytes(ct).ok()?)
         };
+        let mut headers = Vec::new();
+        if version == VALUE_HEADERS {
+            let size = usize::try_from(read_uvarint(&mut body)?).ok()?;
+            if size > body.len() {
+                return None;
+            }
+            headers = body[..size].to_vec();
+            body = &body[size..];
+        }
         Some(Self {
             status: status as u16,
             content_type,
+            headers,
             body: raw.slice(raw.len() - body.len()..),
             expires,
         })
@@ -475,12 +508,12 @@ impl MemoryCache {
     fn set(&self, key: String, entry: Entry) {
         let mut s = self.state.write().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = s.entries.remove(&key) {
-            s.size -= old.body.len();
+            s.size -= old.size();
         }
-        if s.entries.len() >= self.max_count || s.size + entry.body.len() > self.max_bytes {
+        if s.entries.len() >= self.max_count || s.size + entry.size() > self.max_bytes {
             return;
         }
-        s.size += entry.body.len();
+        s.size += entry.size();
         s.entries.insert(key, entry);
     }
 
@@ -499,7 +532,7 @@ impl MemoryCache {
         s.entries.retain(|_, e| {
             let keep = now < e.expires;
             if !keep {
-                freed += e.body.len();
+                freed += e.size();
             }
             keep
         });
@@ -577,6 +610,7 @@ mod tests {
         Entry {
             status,
             content_type: (!ct.is_empty()).then(|| HeaderValue::from_static(ct)),
+            headers: Vec::new(),
             body: Bytes::from_static(body),
             expires: Instant::now(),
         }
@@ -621,6 +655,16 @@ mod tests {
             (e.status, e.content_type.unwrap(), &e.body[..]),
             (200, HeaderValue::from_static("text"), &b"body"[..])
         );
+        let go = Bytes::from_static(b"\x02\xc8\x01\x04text\x14Content-Language:th\nbody");
+        let e = Entry::decode(&go, Instant::now()).unwrap();
+        assert_eq!(
+            (&e.headers[..], &e.body[..]),
+            (&b"Content-Language:th\n"[..], &b"body"[..])
+        );
+        assert_eq!(e.encode(), go);
+        for cut in 0..go.len() - 4 {
+            assert!(Entry::decode(&go.slice(..cut), Instant::now()).is_none());
+        }
     }
 
     #[test]

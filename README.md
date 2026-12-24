@@ -341,8 +341,9 @@ app.wrap(jwt).wrap(Idempotency::new());   // after authentication
 ```
 
 A `POST` or `PATCH` carrying an `Idempotency-Key` header runs once; a retry
-with the same key gets the first answer (status, `Content-Type`, `Location`
-and body) with `Idempotent-Replayed: true`. A retry while the first request
+with the same key gets the first answer (status, body, `Location` and what says
+how to read the body: `Content-Type`, `Content-Disposition`,
+`Content-Security-Policy`, `Content-Language`, `Content-Encoding`) with `Idempotent-Replayed: true`. A retry while the first request
 runs gets `409`, the key reused for a different request (method, host, path,
 query, media type or body; a new multipart boundary does not count) gets
 `422`, and a malformed key `400`. Answers of `1xx`, `408`, `429` or `5xx`,
@@ -369,7 +370,8 @@ use goichi::middleware::Cache;
 app.get("/products", list_products).wrap(Cache::new().ttl(Duration::from_secs(60)));
 ```
 
-`Cache` keeps successful answers (status, `Content-Type` and body) and serves
+`Cache` keeps successful answers (status, body, `Location`, `Content-Type`,
+`Content-Disposition`, `Content-Security-Policy` and `Content-Language`) and serves
 them again until the TTL (30 s) ends, marked `X-Cache: HIT`; an answer that
 ran is `X-Cache: MISS`. Only `GET` and `HEAD` by default (`methods`); the key
 is method, host, path and query, plus the body for other methods (`key(..)`
@@ -379,7 +381,8 @@ It never serves or keeps a request with `Authorization`, `X-API-Key`, a
 `Cookie` or `Range`, one `Jwt` let in, or one marked `Private` (`c.set(Private)` in your
 own authentication). It does not keep answers other than `2xx`, `206`,
 answers that set a cookie, carry `Cache-Control` `no-store`, `private` or
-`no-cache`, a `Content-Encoding` or a `Vary`, streams and files, or answers
+`no-cache`, a `Content-Encoding` or a `Vary`, streams and files, answers
+to a visitor whose session changed, or answers
 marked `Private` (`res.extensions_mut().insert(Private)`; `Jwt` inside the
 cache marks its answers). Put `Compress` and `Cors` outside it.
 
