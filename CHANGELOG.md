@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.14] - 2026-12-24
+
 ### Security
 
 - **A middleware given to `App::proxy(...).wrap(...)` did not run for the prefix itself**:

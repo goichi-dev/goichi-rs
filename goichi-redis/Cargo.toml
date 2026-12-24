@@ -1,6 +1,6 @@
 [package]
 name = "goichi-redis"
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 rust-version = "1.89"
 description = "Redis stores for goichi: rate limits, sessions, cache, idempotency keys and pub/sub, shared with goichi (Go)"
@@ -14,7 +14,7 @@ categories = ["web-programming::http-server", "database"]
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 getrandom = "0.4.3"
-goichi = { version = "0.0.13", path = ".." }
+goichi = { version = "0.0.14", path = ".." }
 redis = { version = "1.8.5", default-features = false, features = ["aio", "tokio-comp", "script", "connection-manager"] }
 tokio = { version = "1.54.1", features = ["time"] }
 
