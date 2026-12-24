@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::body::Incoming;
-use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue, STRICT_TRANSPORT_SECURITY};
+use hyper::header::{
+    CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue, STRICT_TRANSPORT_SECURITY,
+};
 use hyper::service::service_fn;
-use hyper::{Method, Request, StatusCode};
+use hyper::{Method, Request, StatusCode, Version};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use tokio::net::TcpListener;
@@ -792,6 +794,7 @@ impl Server {
             .extensions()
             .get::<Arc<TlsInfo>>()
             .and_then(|tls| tls.hsts.clone());
+        let bodyless = req.method() == Method::HEAD && req.version() == Version::HTTP_2;
         let (endpoint, params, route) = self.resolve(&req);
         let ctx = Context::new(
             req,
@@ -813,6 +816,9 @@ impl Server {
         }
         if let Some(hsts) = hsts {
             headers.entry(STRICT_TRANSPORT_SECURITY).or_insert(hsts);
+        }
+        if bodyless {
+            res = head_only(res);
         }
         res
     }
@@ -858,6 +864,18 @@ impl Server {
             }
         }
     }
+}
+
+/// Drops the body of an answer to `HEAD` and keeps its length. hyper does so
+/// on HTTP/1 only; on HTTP/2 a body there makes the client reset the stream.
+fn head_only(mut res: Response) -> Response {
+    let body = std::mem::take(res.body_mut());
+    if let Some(len) = http_body::Body::size_hint(&body).exact().filter(|n| *n > 0) {
+        res.headers_mut()
+            .entry(CONTENT_LENGTH)
+            .or_insert(HeaderValue::from(len));
+    }
+    res
 }
 
 fn grpc_status(res: Response) -> Response {

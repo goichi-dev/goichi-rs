@@ -34,9 +34,13 @@ use goichi::proxy::Proxy;
 use goichi::sse::SseEvent;
 use goichi::ws::WebSocket;
 use goichi::{App, BoxFuture, Context, Middleware, Next, Response, Result, StatusCode};
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
+use hyper::client::conn::{http1, http2};
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use rmcp::ServerHandler;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -271,6 +275,14 @@ struct Target {
 }
 
 async fn target(served: Served, place: Place, layers: &[Layer]) -> Target {
+    let (app, hits) = build(served, place, layers).await;
+    Target {
+        addr: start(app).await,
+        hits,
+    }
+}
+
+async fn build(served: Served, place: Place, layers: &[Layer]) -> (App, Hits) {
     let hits = Hits::default();
     let up = format!("http://{}", upstream(hits.clone()).await);
     let mut app = App::new();
@@ -290,10 +302,7 @@ async fn target(served: Served, place: Place, layers: &[Layer]) -> Target {
         }
         Place::Route => serve_on!(app, served, hits.clone(), up, layers.to_vec()),
     }
-    Target {
-        addr: start(app).await,
-        hits,
-    }
+    (app, hits)
 }
 
 #[derive(Clone, Debug)]
@@ -700,6 +709,198 @@ async fn a_guard_that_refuses_or_panics_stops_every_protocol() {
                         let good = Req::to(served);
                         refused(&t, &attacks(&good)[..12], &what).await;
                     }),
+            )
+            .await;
+        }
+    }
+}
+
+/// How a client keeps one connection open for many requests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Wire {
+    Http1,
+    Http2,
+    Http2Tls,
+}
+
+enum Conn {
+    Http1(http1::SendRequest<Full<Bytes>>),
+    Http2(http2::SendRequest<Full<Bytes>>),
+}
+
+async fn open(addr: SocketAddr, wire: Wire) -> Conn {
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    match wire {
+        Wire::Http1 => {
+            let (sender, conn) = http1::handshake(TokioIo::new(tcp)).await.unwrap();
+            tokio::spawn(conn);
+            Conn::Http1(sender)
+        }
+        Wire::Http2 => {
+            let (sender, conn) = http2::handshake(TokioExecutor::new(), TokioIo::new(tcp))
+                .await
+                .unwrap();
+            tokio::spawn(conn);
+            Conn::Http2(sender)
+        }
+        Wire::Http2Tls => {
+            let mut roots = rustls::RootCertStore::empty();
+            let ca = include_bytes!("tls/test-only-ca.crt");
+            roots
+                .add(CertificateDer::from_pem_slice(ca).unwrap())
+                .unwrap();
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let mut config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            config.alpn_protocols = vec![b"h2".to_vec()];
+            let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+                .connect(ServerName::try_from("localhost").unwrap(), tcp)
+                .await
+                .unwrap();
+            let (sender, conn) = http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+                .await
+                .unwrap();
+            tokio::spawn(conn);
+            Conn::Http2(sender)
+        }
+    }
+}
+
+/// `req` for a client library, or `None` for a path it cannot express. What
+/// belongs to one connection is left out: HTTP/2 has no such headers.
+fn request(req: &Req) -> Option<hyper::Request<Full<Bytes>>> {
+    let uri = hyper::Uri::builder()
+        .scheme("http")
+        .authority("localhost")
+        .path_and_query(req.path.as_str())
+        .build()
+        .ok()?;
+    let mut out = hyper::Request::builder()
+        .method(req.method.as_str())
+        .uri(uri)
+        .header("host", "localhost");
+    for (name, value) in &req.headers {
+        if !["connection", "upgrade"].contains(&name.to_ascii_lowercase().as_str()) {
+            out = out.header(name, value);
+        }
+    }
+    out.body(Full::new(req.body.clone().into())).ok()
+}
+
+async fn whole(
+    answer: impl Future<Output = hyper::Result<hyper::Response<Incoming>>>,
+) -> hyper::Result<(http::response::Parts, String)> {
+    let read = async {
+        let (parts, body) = answer.await?.into_parts();
+        let body = body.collect().await?.to_bytes();
+        Ok((parts, String::from_utf8_lossy(&body).into_owned()))
+    };
+    tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .expect("a whole answer in time")
+}
+
+async fn on_one_connection(served: Served, place: Place, wire: Wire) {
+    let what = format!("{served:?} behind Jwt on {place:?} over {wire:?}");
+    let (app, hits) = build(served, place, &[layer(Jwt::new(SECRET))]).await;
+    let addr = match wire {
+        Wire::Http2Tls => {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let tls = goichi::tls::TlsConfig::from_pem(
+                include_bytes!("tls/test-only-server.crt"),
+                include_bytes!("tls/test-only-server.key"),
+            )
+            .unwrap();
+            tokio::spawn(app.serve_tls(listener, tls));
+            addr
+        }
+        _ => start(app).await,
+    };
+    let good = Req::to(served);
+    let allowed = good.clone().with("Authorization", &bearer());
+    let mut conn = open(addr, wire).await;
+
+    let mut hostile = attacks(&good);
+    hostile.extend(forged(&good));
+    let hostile: Vec<_> = hostile
+        .iter()
+        .filter_map(|req| Some((req, request(req)?)))
+        .collect();
+    assert!(hostile.len() > 50, "{what}: only {}", hostile.len());
+
+    let mut each = None;
+    let mut reused = 0;
+    for batch in hostile.chunks(6) {
+        let before = hits.count();
+        let mut answers = Vec::new();
+        match &mut conn {
+            Conn::Http2(sender) => {
+                let permitted = whole(sender.send_request(request(&allowed).unwrap()));
+                let refused: Vec<_> = batch
+                    .iter()
+                    .map(|(_, req)| whole(sender.send_request(req.clone())))
+                    .collect();
+                let (permitted, refused) = tokio::join!(permitted, join_all(refused));
+                permitted.unwrap_or_else(|e| panic!("{what}: {e}"));
+                for (answer, (req, _)) in refused.into_iter().zip(batch) {
+                    answers.push(answer.unwrap_or_else(|e| {
+                        panic!(
+                            "{what}: {} {} {:?}: {e:?}",
+                            req.method, req.path, req.headers
+                        )
+                    }));
+                }
+            }
+            Conn::Http1(_) => {
+                let permitted = request(&allowed).unwrap();
+                for req in std::iter::once(&permitted).chain(batch.iter().map(|(_, r)| r)) {
+                    let ready = match &mut conn {
+                        Conn::Http1(sender) => sender.ready().await.is_ok(),
+                        Conn::Http2(_) => unreachable!(),
+                    };
+                    if ready {
+                        reused += 1;
+                    } else {
+                        conn = open(addr, wire).await;
+                    }
+                    let Conn::Http1(sender) = &mut conn else {
+                        unreachable!()
+                    };
+                    let answer = whole(sender.send_request(req.clone())).await;
+                    answers.push(answer.unwrap_or_else(|e| panic!("{what}: {e}")));
+                }
+                answers.remove(0);
+            }
+        }
+        for ((req, _), (head, body)) in batch.iter().zip(&answers) {
+            let sent = format!("{what}: {} {} {:?}", req.method, req.path, req.headers);
+            assert!(!body.contains(ANSWER), "{sent}\n{head:?}\n{body}");
+            assert!(
+                head.headers.contains_key("x-content-type-options"),
+                "{sent}\n{head:?}"
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let ran = hits.count() - before;
+        assert!(ran > 0, "{what}: the permitted request did not get through");
+        assert_eq!(*each.get_or_insert(ran), ran, "{what}: {batch:?}");
+    }
+    assert!(wire != Wire::Http1 || reused > 40, "{what}: {reused}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_permitted_request_opens_nothing_for_others_on_its_connection() {
+    for wire in [Wire::Http1, Wire::Http2, Wire::Http2Tls] {
+        for place in [Place::App, Place::Route] {
+            join_all(
+                SERVED
+                    .iter()
+                    .filter(|s| placed(**s, place) && !matches!(s, Served::Ws | Served::ProxyWs))
+                    .map(|&served| on_one_connection(served, place, wire)),
             )
             .await;
         }

@@ -132,7 +132,7 @@ required-features = ["connect", "grpc"]
 
 [[test]]
 name = "matrix"
-required-features = ["connect", "graphql", "grpc", "mcp", "proxy"]
+required-features = ["connect", "graphql", "grpc", "mcp", "proxy", "tls"]
 
 [[test]]
 name = "mcp"

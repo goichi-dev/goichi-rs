@@ -145,3 +145,30 @@ async fn query_parameters_are_decoded() {
     let res = send(addr, "GET", "/search?q=hello+world%21&flag&q=second", &[]).await;
     assert_eq!(res.body, "hello world!|none|[]");
 }
+
+#[tokio::test]
+async fn head_over_http2_has_the_length_and_no_body() {
+    use http_body_util::{BodyExt, Empty};
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    let mut app = App::new();
+    app.get("/text", |c: Context| async move { c.text("hello") });
+    let addr = start(app).await;
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tcp))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    for (method, body) in [("HEAD", ""), ("GET", "hello")] {
+        let req = hyper::Request::builder()
+            .method(method)
+            .uri(format!("http://{addr}/text"))
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let res = sender.send_request(req).await.unwrap();
+        assert_eq!(res.status(), 200, "{method}");
+        assert_eq!(res.headers()["content-length"], "5", "{method}");
+        let got = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(got, body, "{method}");
+    }
+}

@@ -503,3 +503,171 @@ async fn a_client_cannot_take_the_place_of_a_handler() {
         assert_eq!(handled.ok().flatten().as_deref(), Some(id.as_bytes()));
     }
 }
+
+/// An MQTT packet of the given type and flags.
+fn packet(kind: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![kind];
+    let mut len = body.len();
+    loop {
+        let byte = (len % 128) as u8;
+        len /= 128;
+        out.push(if len > 0 { byte | 0x80 } else { byte });
+        if len == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+fn text(s: &str) -> Vec<u8> {
+    let mut out = (s.len() as u16).to_be_bytes().to_vec();
+    out.extend_from_slice(s.as_bytes());
+    out
+}
+
+fn raw_connect(level: u8, will: bool, user: Option<&str>, password: Option<&str>) -> Vec<u8> {
+    let props: &[u8] = if level == 5 { &[0] } else { &[] };
+    let flags = 0x02
+        | if will { 0x04 } else { 0 }
+        | if user.is_some() { 0x80 } else { 0 }
+        | if password.is_some() { 0x40 } else { 0 };
+    let mut body = text(if level == 3 { "MQIsdp" } else { "MQTT" });
+    body.extend_from_slice(&[level, flags, 0, 30]);
+    body.extend_from_slice(props);
+    body.extend(text("intruder"));
+    if will {
+        body.extend_from_slice(props);
+        body.extend(text("attack/will"));
+        body.extend(text("ran"));
+    }
+    body.extend(user.map(text).unwrap_or_default());
+    body.extend(password.map(text).unwrap_or_default());
+    packet(0x10, &body)
+}
+
+fn raw_publish(level: u8) -> Vec<u8> {
+    let mut body = text("attack/publish");
+    if level == 5 {
+        body.push(0);
+    }
+    body.extend_from_slice(b"ran");
+    packet(0x30, &body)
+}
+
+fn raw_subscribe(level: u8) -> Vec<u8> {
+    let mut body = vec![0, 1];
+    if level == 5 {
+        body.push(0);
+    }
+    body.extend(text("#"));
+    body.push(0);
+    packet(0x82, &body)
+}
+
+/// Sends `bytes`, then returns what the broker answers until it closes the
+/// connection, or for two seconds. The flag says whether it closed.
+async fn raw_exchange(port: u16, bytes: &[u8]) -> (Vec<u8>, bool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    stream.write_all(bytes).await.unwrap();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 1024];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let read = stream.read(&mut buf);
+        match tokio::time::timeout_at(deadline, read).await {
+            Ok(Ok(0) | Err(_)) => return (got, true),
+            Ok(Ok(n)) => got.extend_from_slice(&buf[..n]),
+            Err(_) => return (got, false),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_without_a_valid_token_reaches_nothing() {
+    let port = free_port();
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    let broker = Mqtt::new(&format!("127.0.0.1:{port}"))
+        .jwt(Jwt::new(SECRET))
+        .subscribe("attack/#", move |topic, _| {
+            let _ = seen_tx.send(topic);
+            async {}
+        });
+    let publisher = broker.publisher();
+    broker.start().unwrap();
+    let beat = tokio::spawn(async move {
+        loop {
+            publisher.publish("secret/beat", "only-for-permitted-clients");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+
+    let valid = token();
+    let other = Jwt::new("fedcba9876543210fedcba9876543210")
+        .sign(&serde_json::json!({ "sub": "x", "exp": 4_000_000_000_u64 }))
+        .unwrap();
+    let expired = Jwt::new(SECRET)
+        .sign(&serde_json::json!({ "sub": "x", "exp": 1_000_000_000 }))
+        .unwrap();
+    let unsigned = format!("eyJhbGciOiJub25lIn0.{}.", valid.split('.').nth(1).unwrap());
+    let bearer = format!("Bearer {valid}");
+    let secret = b"only-for-permitted-clients";
+    let leaks = |got: &[u8]| got.windows(secret.len()).any(|w| w == secret);
+
+    for level in [4, 5] {
+        let mut good = raw_connect(level, false, Some("u"), Some(&valid));
+        good.extend(raw_subscribe(level));
+        good.extend(raw_publish(level));
+        let client = tokio::spawn(async move { raw_exchange(port, &good).await });
+        let topic = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await;
+        assert_eq!(topic.unwrap().as_deref(), Some("attack/publish"), "{level}");
+        client.abort();
+    }
+
+    let mut attacks = Vec::new();
+    for level in [3, 4, 5, 6] {
+        for will in [false, true] {
+            for (user, password) in [
+                (None, None),
+                (Some("u"), None),
+                (Some(valid.as_str()), None),
+                (Some(valid.as_str()), Some("")),
+                (Some("u"), Some("")),
+                (Some("u"), Some("wrong")),
+                (Some("u"), Some(other.as_str())),
+                (Some("u"), Some(expired.as_str())),
+                (Some("u"), Some(unsigned.as_str())),
+                (Some("u"), Some(bearer.as_str())),
+            ] {
+                let mut bytes = raw_connect(level, will, user, password);
+                bytes.extend(raw_subscribe(level));
+                bytes.extend(raw_publish(level));
+                bytes.extend(raw_connect(level, will, Some("u"), Some(&valid)));
+                bytes.extend(raw_publish(level));
+                attacks.push((
+                    format!("level {level} will {will} {user:?} {password:?}"),
+                    bytes,
+                ));
+            }
+        }
+        for first in [raw_publish(level), raw_subscribe(level), packet(0xc0, &[])] {
+            let mut bytes = first;
+            bytes.extend(raw_connect(level, true, Some("u"), Some(&valid)));
+            bytes.extend(raw_publish(level));
+            attacks.push((format!("level {level} without CONNECT first"), bytes));
+        }
+    }
+    let results =
+        futures_util::future::join_all(attacks.iter().map(|(_, bytes)| raw_exchange(port, bytes)))
+            .await;
+    for ((what, _), (got, closed)) in attacks.iter().zip(results) {
+        assert!(!leaks(&got), "{what}: a message was delivered: {got:?}");
+        assert!(closed, "{what}: the connection stayed open: {got:?}");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(seen.try_recv().is_err(), "a refused client was heard");
+    beat.abort();
+}
