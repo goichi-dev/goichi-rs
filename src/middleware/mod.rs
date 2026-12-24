@@ -2,10 +2,10 @@
 //! or `Route::wrap`; the same instance protects every protocol the app
 //! serves.
 
-mod cache;
-mod compress;
+pub(crate) mod cache;
+pub(crate) mod compress;
 mod cors;
-mod idempotency;
+pub(crate) mod idempotency;
 mod jwt;
 mod logger;
 mod ratelimit;

@@ -1297,6 +1297,7 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tower-service",
+ "url",
 ]
 
 [[package]]

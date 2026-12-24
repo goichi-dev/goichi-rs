@@ -71,7 +71,7 @@ pub struct Compress {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Coding {
+pub(crate) enum Coding {
     Gzip,
     Deflate,
 }
@@ -370,7 +370,7 @@ fn compressible(content_type: &str) -> bool {
         || essence.ends_with("+xml")
 }
 
-fn negotiate(headers: &HeaderMap) -> Option<Coding> {
+pub(crate) fn negotiate(headers: &HeaderMap) -> Option<Coding> {
     let mut gzip = None;
     let mut deflate = None;
     let mut star = None;

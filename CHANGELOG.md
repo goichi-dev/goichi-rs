@@ -10,8 +10,20 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [0.0.15] - 2026-12-24
 
+### Security
+
+- **A path could pass a check made for another path and then reach it behind the proxy**:
+  `/api/%%361dmin` was decoded once, to `/api/%61dmin`. A middleware that refuses
+  `/api/admin` let it through, and the upstream read `/api/admin`. `/api/%2%65%2%65/x` left
+  the proxied prefix the same way. A `%` that starts no escape is now passed on as `%25`,
+  as in goichi (Go). Routes, `Jwt` and other middleware that does not look at the path
+  were not affected.
+
 ### Fixed
 
+- A number with a fraction could lose its last digit when it was read: `10.5e300` in a
+  JSON body or a session came back as `1.0500000000000001e301`. `serde_json` reads every
+  number exactly now (its feature `float_roundtrip`).
 - **`HEAD` over HTTP/2 failed in the client** on a route served by `GET`: the answer had
   the body of the `GET`, which HTTP/2 does not allow, and the client reset the stream. It
   has the headers alone now, with the `Content-Length` of the body, as over HTTP/1.

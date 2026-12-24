@@ -342,7 +342,7 @@ async fn load(cfg: &Settings, cookie: Option<&str>) -> Result<Session> {
     Ok(session)
 }
 
-fn decode(data: &[u8]) -> Option<(i64, i64, Map<String, Value>)> {
+pub(crate) fn decode(data: &[u8]) -> Option<(i64, i64, Map<String, Value>)> {
     let Value::Object(mut rec) = serde_json::from_slice(data).ok()? else {
         return None;
     };
@@ -356,7 +356,7 @@ fn decode(data: &[u8]) -> Option<(i64, i64, Map<String, Value>)> {
     Some((created, touched, values))
 }
 
-fn encode(created: i64, touched: i64, values: &Map<String, Value>) -> Result<Bytes> {
+pub(crate) fn encode(created: i64, touched: i64, values: &Map<String, Value>) -> Result<Bytes> {
     let mut rec = Map::new();
     rec.insert("c".into(), created.into());
     rec.insert("t".into(), touched.into());
