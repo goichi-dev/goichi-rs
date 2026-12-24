@@ -176,8 +176,8 @@ impl Idempotency {
 
     /// Says whose key it is; the same key from two scopes names two requests.
     /// Defaults to the subject and issuer of a token `Jwt` checked, else the
-    /// `Authorization` header, else the client's address. With sessions or
-    /// API keys, return the user.
+    /// `Authorization` and `X-API-Key` headers, else the client's address. With
+    /// sessions, or a key in another header, return the user.
     pub fn scope(self, scope: impl Fn(&Context) -> String + Send + Sync + 'static) -> Self {
         let scope: Arc<ScopeFn> = Arc::new(scope);
         self.with(|i| i.scope = Some(scope))
@@ -440,8 +440,14 @@ fn default_scope(c: &Context, trusted: &[Cidr]) -> String {
         let iss = claims.get("iss").and_then(|v| v.as_str()).unwrap_or("");
         return format!("jwt\n{iss}\n{sub}");
     }
-    if let Some(auth) = c.headers().get("authorization") {
-        return format!("auth\n{}", String::from_utf8_lossy(auth.as_bytes()));
+    let sent = |name| c.headers().get(name).map_or(&b""[..], |v| v.as_bytes());
+    let (auth, key) = (sent("authorization"), sent("x-api-key"));
+    if !auth.is_empty() || !key.is_empty() {
+        return format!(
+            "sent\n\"\"\"{}\"\"{}\"",
+            auth.escape_ascii(),
+            key.escape_ascii()
+        );
     }
     format!("ip\n{}", client_ip(c.remote_addr(), c.headers(), trusted))
 }

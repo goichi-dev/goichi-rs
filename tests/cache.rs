@@ -436,3 +436,27 @@ async fn a_panicking_store_leaves_answers_uncached() {
     assert_eq!(get(addr, "/n").await.body, "run 2");
     assert_eq!(runs(&n), 2);
 }
+
+#[tokio::test]
+async fn an_answer_to_an_api_key_is_not_kept() {
+    async fn api_key(c: Context, next: Next) -> goichi::Result<goichi::Response> {
+        match c.header("x-api-key") {
+            Some("a" | "b") => Ok(next.run(c).await),
+            _ => Err(goichi::Error::unauthorized()),
+        }
+    }
+    let mut app = App::new();
+    app.wrap(Cache::new());
+    app.wrap(api_key);
+    app.get("/me", |c: Context| async move {
+        let key = c.header("x-api-key").unwrap_or("").to_owned();
+        c.text(key)
+    });
+    let addr = common::start(app).await;
+    for key in ["a", "b"] {
+        let r = request(addr, "GET", "/me", &[("X-API-Key", key)], "").await;
+        assert_eq!((r.status, r.body.as_str()), (200, key));
+    }
+    let r = request(addr, "GET", "/me", &[], "").await;
+    assert_eq!(r.status, 401, "{}", r.body);
+}
