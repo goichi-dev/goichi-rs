@@ -14,6 +14,7 @@ mod request_id;
 mod timeout;
 mod webhook;
 
+pub(crate) use cache::PrivateSeen;
 pub use cache::{Cache, CacheStore, Private};
 pub use compress::Compress;
 pub use cors::Cors;

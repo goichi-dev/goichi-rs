@@ -360,7 +360,8 @@ several instances give `store(..)` an `IdempotencyStore`. It uses the keys
 and answer format of goichi (Go), so both can share one store. While the
 store fails, or holds only requests in flight, requests get `503` rather than
 run without protection. Place it behind a rate limit: every key is kept for
-the TTL.
+the TTL. Put `Compress` and `Cors` outside it, so a replay has their headers
+for the client that asks.
 
 ### Response cache
 

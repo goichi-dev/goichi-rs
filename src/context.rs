@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 
+use crate::middleware::{Private, PrivateSeen};
 use crate::router::Params;
 use crate::upload::{Form, FormFile, UploadRules};
 use crate::{Body, Error, Response, Result, RouteInfo};
@@ -113,6 +115,11 @@ impl Context {
     /// same type. Middleware uses it to hand data, such as verified claims,
     /// to the handler.
     pub fn set<T: Clone + Send + Sync + 'static>(&mut self, value: T) {
+        if (&value as &dyn Any).is::<Private>()
+            && let Some(seen) = self.get::<PrivateSeen>()
+        {
+            seen.mark();
+        }
         self.parts.extensions.insert(value);
     }
 

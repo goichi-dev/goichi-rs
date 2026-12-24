@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,21 @@ type KeyFn = dyn Fn(&Context) -> String + Send + Sync;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Private;
 
+/// Tells a `Cache` outside the middleware that marks the request `Private`,
+/// since the request does not come back to it.
+#[derive(Clone, Default)]
+pub(crate) struct PrivateSeen(Arc<AtomicBool>);
+
+impl PrivateSeen {
+    pub(crate) fn mark(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn marked(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// Keeps cached responses outside the process, so every instance of an app
 /// serves the same ones. Keys are SHA-256 hashes in hex and values are
 /// opaque, in the format goichi (Go) uses, so instances of both can share a
@@ -57,8 +72,7 @@ pub trait CacheStore: Send + Sync + 'static {
 /// `2xx`, is `206`, sets a cookie, carries `Cache-Control` `no-store`,
 /// `private` or `no-cache`, has a `Content-Encoding` or a `Vary` header, is
 /// streamed or a file, is marked `Private`, or when the visitor's session
-/// changed. Place `Compress` and `Cors`
-/// outside `Cache` so they run on every response. Once `max_entries` or
+/// changed. Place `Compress` and `Cors` outside `Cache` so they run on every response. Once `max_entries` or
 /// `max_bytes` is reached, new responses are not stored until expired ones
 /// are removed.
 ///
@@ -270,6 +284,9 @@ impl Middleware for Cache {
             }
 
             let session = c.get::<Session>().cloned();
+            let private = c.get::<PrivateSeen>().cloned().unwrap_or_default();
+            let mut c = c;
+            c.set(private.clone());
             let mut res = next.run(c).await;
             res.headers_mut()
                 .insert("x-cache", HeaderValue::from_static("MISS"));
@@ -284,6 +301,7 @@ impl Middleware for Cache {
                     .iter()
                     .any(|v| no_store(v.as_bytes()))
                 || res.extensions().get::<Private>().is_some()
+                || private.marked()
                 || session.is_some_and(|s| s.changed())
             {
                 return Ok(res);

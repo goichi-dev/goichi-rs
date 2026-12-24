@@ -30,6 +30,11 @@ While the version is `0.0.x`, any release may contain breaking changes.
   just started a session, and gave it to the next visitor without a cookie. An answer whose session
   changed is not kept now. On an older version put `Cache` outside `Sessions`, or mark such
   answers `Private`.
+- **`Cache` outside your own authentication kept the answer of a request it marked `Private`**
+  with `c.set(Private)`, as the README shows, and gave it to other users and to clients who had
+  not signed in. The mark counts on both sides of `Cache` now. `Jwt` and requests with
+  `Authorization`, `X-API-Key` or a cookie were not affected. On an older version put `Cache`
+  inside the authentication, or mark the answer with `res.extensions_mut().insert(Private)`.
 
 ### Fixed
 
