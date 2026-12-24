@@ -2,11 +2,10 @@
 //! `fuzz/` call these with libFuzzer; `cargo test` calls them with a few
 //! random inputs. Not part of the API: built for tests and fuzzing only.
 
-use std::cell::RefCell;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -321,34 +320,31 @@ fn guarded() -> Guarded {
 /// Whatever bytes a connection carries, a guarded handler does not run for a
 /// client without a token, no handler panics, and the connection ends.
 pub fn connection(data: &[u8]) {
-    thread_local! {
-        static APP: RefCell<Option<Guarded>> = const { RefCell::new(None) };
-    }
-    APP.with_borrow_mut(|app| {
-        let app = app.get_or_insert_with(guarded);
-        let peer = PEER.parse().expect("an address");
-        let answer = app.runtime.block_on(async {
-            let (mut client, io) = tokio::io::duplex(64 * 1024);
-            let serve = serve_connection(app.server.clone(), io, peer, None);
-            let talk = async {
-                let _ = client.write_all(data).await;
-                let _ = client.shutdown().await;
-                let mut answer = Vec::new();
-                let _ = client.read_to_end(&mut answer).await;
-                answer
-            };
-            let both = async { tokio::join!(serve, talk).1 };
-            tokio::time::timeout(Duration::from_secs(5), both)
-                .await
-                .expect("the connection ends")
-        });
-        assert_eq!(app.ran.load(Ordering::SeqCst), 0, "a guarded handler ran");
-        let answer = String::from_utf8_lossy(&answer);
-        assert!(
-            !answer.contains("HTTP/1.1 500"),
-            "a request broke the server"
-        );
+    static APP: Mutex<Option<Guarded>> = Mutex::new(None);
+    let mut app = APP.lock().unwrap_or_else(PoisonError::into_inner);
+    let app = app.get_or_insert_with(guarded);
+    let peer = PEER.parse().expect("an address");
+    let answer = app.runtime.block_on(async {
+        let (mut client, io) = tokio::io::duplex(64 * 1024);
+        let serve = serve_connection(app.server.clone(), io, peer, None);
+        let talk = async {
+            let _ = client.write_all(data).await;
+            let _ = client.shutdown().await;
+            let mut answer = Vec::new();
+            let _ = client.read_to_end(&mut answer).await;
+            answer
+        };
+        let both = async { tokio::join!(serve, talk).1 };
+        tokio::time::timeout(Duration::from_secs(5), both)
+            .await
+            .expect("the connection ends")
     });
+    assert_eq!(app.ran.load(Ordering::SeqCst), 0, "a guarded handler ran");
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(
+        !answer.contains("HTTP/1.1 500"),
+        "a request broke the server"
+    );
 }
 
 #[cfg(test)]
