@@ -147,12 +147,24 @@ async fn query_parameters_are_decoded() {
 }
 
 #[tokio::test]
-async fn head_over_http2_has_the_length_and_no_body() {
+async fn answers_that_have_no_body_are_sent_without_one() {
     use http_body_util::{BodyExt, Empty};
     use hyper_util::rt::{TokioExecutor, TokioIo};
     let mut app = App::new();
     app.get("/text", |c: Context| async move { c.text("hello") });
+    for (path, status) in [("/204", 204), ("/205", 205), ("/304", 304)] {
+        app.get(path, move |c: Context| async move {
+            let mut res = c.text("not allowed here")?;
+            *res.status_mut() = goichi::StatusCode::from_u16(status).unwrap();
+            Ok(res)
+        });
+    }
     let addr = start(app).await;
+    for path in ["/204", "/205", "/304"] {
+        let res = send(addr, "GET", path, &[]).await;
+        assert_eq!(format!("/{}", res.status), path);
+        assert_eq!(res.body, "", "{path}");
+    }
     let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
     let (mut sender, conn) =
         hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tcp))
@@ -170,5 +182,15 @@ async fn head_over_http2_has_the_length_and_no_body() {
         assert_eq!(res.headers()["content-length"], "5", "{method}");
         let got = res.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(got, body, "{method}");
+    }
+    for path in ["/204", "/205", "/304"] {
+        let req = hyper::Request::get(format!("http://{addr}{path}"))
+            .body(Empty::<bytes::Bytes>::new())
+            .unwrap();
+        let res = sender.send_request(req).await.unwrap();
+        assert_eq!(format!("/{}", res.status().as_u16()), path);
+        assert!(!res.headers().contains_key("content-length"), "{path}");
+        let got = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(got, "", "{path}");
     }
 }

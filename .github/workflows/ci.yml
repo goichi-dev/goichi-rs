@@ -82,6 +82,9 @@ jobs:
       - name: build
         run: cargo build --workspace --all-targets --locked
 
+      - name: examples in the documentation
+        run: cargo test --workspace --doc --locked
+
   clippy:
     runs-on: ubuntu-latest
     timeout-minutes: 30
