@@ -6,7 +6,7 @@ mod common;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use goichi::middleware::{
@@ -205,13 +205,16 @@ fn dechunk(mut raw: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The same token for a user every time: it is part of the query, which a
+/// retry may not change.
 fn token(user: &str) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    static EXPIRES: OnceLock<u64> = OnceLock::new();
+    let exp = EXPIRES.get_or_init(|| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        now.as_secs() + 600
+    });
     Jwt::new(SECRET)
-        .sign(&serde_json::json!({ "sub": user, "exp": now + 600 }))
+        .sign(&serde_json::json!({ "sub": user, "exp": exp }))
         .unwrap()
 }
 
