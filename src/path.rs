@@ -5,7 +5,9 @@ use hyper::http::uri::PathAndQuery;
 /// already normal: percent-encoded unreserved characters and `/` decoded, `.`
 /// and `..` segments resolved, empty segments dropped. Routing, middleware and
 /// a proxied upstream then all see one path, so `/api/%61dmin` or
-/// `/api/x/../admin` cannot pass a check made for `/api/admin`.
+/// `/api/x/../admin` cannot pass a check made for `/api/admin`. A `%` that
+/// starts no escape becomes `%25`: kept as it is, it could form one with what
+/// is decoded after it, as in `%%361dmin`.
 pub(crate) fn normalize(uri: &Uri) -> Option<Uri> {
     let path = uri.path();
     if !needs_work(path) {
@@ -63,11 +65,17 @@ fn decode_safe(path: &str) -> String {
             let c = h * 16 + l;
             if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_' | b'~' | b'/') {
                 out.push(c);
-                i += 3;
-                continue;
+            } else {
+                out.extend_from_slice(&b[i..i + 3]);
             }
+            i += 3;
+            continue;
         }
-        out.push(b[i]);
+        if b[i] == b'%' {
+            out.extend_from_slice(b"%25");
+        } else {
+            out.push(b[i]);
+        }
         i += 1;
     }
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
@@ -109,7 +117,10 @@ mod tests {
             ("/%2e%2e", "/"),
             ("/files/a%20b%3Fc%23d%25", "/files/a%20b%3Fc%23d%25"),
             ("/x/%252e%252e/y", "/x/%252e%252e/y"),
-            ("/x/%zz/%4", "/x/%zz/%4"),
+            ("/x/%zz/%4", "/x/%25zz/%254"),
+            ("/api/%%361dmin", "/api/%2561dmin"),
+            ("/api/%6%31dmin", "/api/%2561dmin"),
+            ("/api/%2%65%2%65/x", "/api/%252e%252e/x"),
             ("/caf%C3%A9", "/caf%C3%A9"),
             ("/café//x/%61", "/café/x/a"),
             ("/ก/./ข", "/ก/ข"),

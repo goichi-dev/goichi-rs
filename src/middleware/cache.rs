@@ -354,7 +354,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[derive(Clone)]
-struct Entry {
+pub(crate) struct Entry {
     status: u16,
     content_type: Option<HeaderValue>,
     body: Bytes,
@@ -373,7 +373,7 @@ impl Entry {
         res
     }
 
-    fn encode(&self) -> Bytes {
+    pub(crate) fn encode(&self) -> Bytes {
         let ct = self
             .content_type
             .as_ref()
@@ -388,7 +388,7 @@ impl Entry {
         b.into()
     }
 
-    fn decode(raw: &Bytes, expires: Instant) -> Option<Self> {
+    pub(crate) fn decode(raw: &Bytes, expires: Instant) -> Option<Self> {
         if raw.first() != Some(&VALUE_VERSION) {
             return None;
         }
