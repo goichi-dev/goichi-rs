@@ -61,8 +61,10 @@ pub trait IdempotencyStore: Send + Sync + 'static {
 
 /// Runs a request carrying an `Idempotency-Key` header once and answers a
 /// retry with the same key with the first answer, marked by an
-/// `Idempotent-Replayed: true` header. Only the status, `Content-Type`,
-/// `Location` and body are kept.
+/// `Idempotent-Replayed: true` header. Only the status, the body, `Location`
+/// and what says how to read the body are kept: `Content-Type`,
+/// `Content-Disposition`, `Content-Security-Policy`, `Content-Language` and
+/// `Content-Encoding`.
 ///
 /// A retry while the first request runs gets `409`, and the key reused for a
 /// different request (method, host, path, query, media type or body) gets
@@ -368,6 +370,7 @@ impl Middleware for Idempotency {
                 status,
                 content_type: header_bytes(res.headers(), CONTENT_TYPE),
                 location: header_bytes(res.headers(), LOCATION),
+                headers: super::kept::keep(res.headers(), false),
                 body,
             }
             .encode();
@@ -579,27 +582,38 @@ pub(crate) struct Answer {
     status: u16,
     content_type: Vec<u8>,
     location: Vec<u8>,
+    headers: Vec<u8>,
     body: Bytes,
 }
 
 impl Answer {
     pub(crate) fn encode(&self) -> Bytes {
         let mut b = Vec::with_capacity(
-            1 + 32 + 30 + self.content_type.len() + self.location.len() + self.body.len(),
+            1 + 32
+                + 40
+                + self.content_type.len()
+                + self.location.len()
+                + self.headers.len()
+                + self.body.len(),
         );
-        b.push(1);
+        // 2 is 1 with the kept headers before the body
+        b.push(if self.headers.is_empty() { 1 } else { 2 });
         b.extend_from_slice(&self.fingerprint);
         uvarint(&mut b, u64::from(self.status));
         uvarint(&mut b, self.content_type.len() as u64);
         b.extend_from_slice(&self.content_type);
         uvarint(&mut b, self.location.len() as u64);
         b.extend_from_slice(&self.location);
+        if !self.headers.is_empty() {
+            uvarint(&mut b, self.headers.len() as u64);
+            b.extend_from_slice(&self.headers);
+        }
         b.extend_from_slice(&self.body);
         b.into()
     }
 
     pub(crate) fn decode(b: &Bytes) -> Option<Self> {
-        if b.len() < 33 || b[0] != 1 {
+        if b.len() < 33 || !matches!(b[0], 1 | 2) {
             return None;
         }
         let fingerprint: [u8; 32] = b[1..33].try_into().ok()?;
@@ -619,12 +633,14 @@ impl Answer {
         };
         let content_type = field()?;
         let location = field()?;
+        let headers = if b[0] == 2 { field()? } else { Vec::new() };
         let body = b.slice(b.len() - rest.len()..);
         Some(Self {
             fingerprint,
             status: status as u16,
             content_type,
             location,
+            headers,
             body,
         })
     }
@@ -643,6 +659,7 @@ impl Answer {
         {
             headers.insert(LOCATION, v);
         }
+        super::kept::put(headers, &self.headers);
         headers.insert("idempotent-replayed", HeaderValue::from_static("true"));
         res
     }
@@ -894,6 +911,7 @@ mod tests {
             status: 201,
             content_type: b"application/json".to_vec(),
             location: b"/orders/1".to_vec(),
+            headers: b"Content-Language:th\n".to_vec(),
             body: Bytes::from_static(b"{\"id\":1}"),
         };
         let enc = a.encode();
@@ -902,6 +920,7 @@ mod tests {
         assert_eq!(back.status, 201);
         assert_eq!(back.content_type, b"application/json");
         assert_eq!(back.location, b"/orders/1");
+        assert_eq!(back.headers, b"Content-Language:th\n");
         assert_eq!(&back.body[..], b"{\"id\":1}");
         for cut in 0..enc.len() - a.body.len() {
             assert!(Answer::decode(&enc.slice(..cut)).is_none(), "cut {cut}");
@@ -914,9 +933,9 @@ mod tests {
             .encode();
             assert!(Answer::decode(&bad).is_none());
         }
-        let mut v2 = enc.to_vec();
-        v2[0] = 2;
-        assert!(Answer::decode(&Bytes::from(v2)).is_none());
+        let mut v3 = enc.to_vec();
+        v3[0] = 3;
+        assert!(Answer::decode(&Bytes::from(v3)).is_none());
     }
 
     #[test]

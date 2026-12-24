@@ -7,6 +7,7 @@ pub(crate) mod compress;
 mod cors;
 pub(crate) mod idempotency;
 mod jwt;
+mod kept;
 mod logger;
 mod ratelimit;
 mod request_id;

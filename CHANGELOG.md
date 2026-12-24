@@ -19,6 +19,22 @@ While the version is `0.0.x`, any release may contain breaking changes.
   The default scope of clients who send `Authorization` changes with it: with a store that
   outlives the upgrade, a retry sent after it runs again. To share a store with goichi (Go),
   use v0.26.0 or later of it.
+- **`Cache` gave an answer again without its `Content-Disposition` and `Content-Security-Policy`.**
+  A user's file sent as an attachment from a handler's own code opened as a page of the site from
+  the second request on. Both are kept now, as are `Content-Language` and `Location`; the replays
+  of `Idempotency` keep them too. `send_file` and `download` were never cached. On an older version
+  leave `Cache` off such routes, or set `Cache-Control: no-store` on them.
+- **`Cache` behind `Sessions` kept the answer to a visitor's first request** when the handler had
+  just started a session, and gave it to the next visitor without a cookie. An answer whose session
+  changed is not kept now. On an older version put `Cache` outside `Sessions`, or mark such
+  answers `Private`.
+
+### Fixed
+
+- `Idempotency` outside `Compress` replayed the compressed bytes without `Content-Encoding`,
+  which the client could not read.
+- `Idempotency` answered `503` to a retry whose first answer goichi (Go) v0.26.0 had kept with
+  headers in a shared store.
 
 ## [0.0.15] - 2026-12-24
 

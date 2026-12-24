@@ -218,6 +218,12 @@ impl Session {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether the answer may hold what this visitor's session does.
+    pub(crate) fn changed(&self) -> bool {
+        let s = self.state();
+        !s.id.is_empty() || s.dirty || s.regenerated || s.destroyed
+    }
+
     /// The session ID, or `""` for a session not saved yet.
     pub fn id(&self) -> String {
         self.state().id.clone()
