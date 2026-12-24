@@ -8,6 +8,12 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`HEAD` over HTTP/2 failed in the client** on a route served by `GET`: the answer had
+  the body of the `GET`, which HTTP/2 does not allow, and the client reset the stream. It
+  has the headers alone now, with the `Content-Length` of the body, as over HTTP/1.
+
 ## [0.0.14] - 2026-12-24
 
 ### Security
