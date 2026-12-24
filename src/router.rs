@@ -78,6 +78,7 @@ impl Router {
         for (i, segment) in segments.iter().enumerate() {
             if let Some(name) = segment.strip_prefix(':') {
                 assert!(!name.is_empty(), "route {path}: parameter needs a name");
+                check_param_name(path, name);
                 let (existing, child) = node
                     .param
                     .get_or_insert_with(|| (name.into(), Box::default()));
@@ -186,6 +187,28 @@ impl Router {
         }
         self.segments(tail).join("/").into()
     }
+}
+
+/// Refuses the route syntax of other routers in a parameter: taken as part of
+/// the name, it would leave `param("id")` empty for `:id?` and the check in
+/// `:id<int>` undone.
+fn check_param_name(path: &str, name: &str) {
+    let Some(found) = name.chars().find(|c| "?+*:<>(){}".contains(*c)) else {
+        return;
+    };
+    let hint = match found {
+        '?' => {
+            "there are no optional parameters: register one route with the parameter and one without"
+        }
+        ':' => "a parameter takes its whole segment: use one, and split its value in the handler",
+        '+' | '*' => {
+            "a parameter takes one segment: for the rest of the path, end the route with a catch-all such as *rest"
+        }
+        _ => {
+            "a parameter has no type or pattern: use the name alone, and check the value in the handler"
+        }
+    };
+    panic!("route {path}: parameter :{name} has a {found:?} in its name; {hint}");
 }
 
 fn compare(case_sensitive: bool, a: &str, b: &str) -> Ordering {
@@ -344,6 +367,35 @@ mod tests {
     fn conflicting_param_names_panic() {
         let mut r = router(false, false);
         r.insert(Some(Method::POST), "/users/:user", 1);
+    }
+
+    #[test]
+    fn syntax_of_other_routers_panics() {
+        for path in [
+            "/o/:id?",
+            "/o/:id<int>",
+            "/o/:id(\\d+)",
+            "/o/:id{x}",
+            "/o/:a-:b",
+            "/o/:id:cancel",
+            "/o/:x*y/b",
+            "/o/:path+",
+        ] {
+            let result = std::panic::catch_unwind(|| {
+                Router::new(false, false).insert(Some(Method::GET), path, 0);
+            });
+            let message = *result.expect_err(path).downcast::<String>().unwrap();
+            assert!(message.contains("in its name"), "{path}: {message}");
+        }
+        for path in [
+            "/o/:id",
+            "/o/:user-id",
+            "/o/:user_id",
+            "/o?/:id",
+            "/f/*rest",
+        ] {
+            Router::new(false, false).insert(Some(Method::GET), path, 0);
+        }
     }
 
     #[test]
