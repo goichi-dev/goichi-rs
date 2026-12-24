@@ -16,6 +16,9 @@ While the version is `0.0.x`, any release may contain breaking changes.
   others, and with `Cache` outside the check to clients without a key.
 - `Idempotency` tells clients apart by the `X-API-Key` header too. Two keys used from one
   address shared their answers unless `scope` was set.
+  The default scope of clients who send `Authorization` changes with it: with a store that
+  outlives the upgrade, a retry sent after it runs again. To share a store with goichi (Go),
+  use v0.26.0 or later of it.
 
 ## [0.0.15] - 2026-12-24
 
