@@ -315,10 +315,10 @@ async fn check(stack: &[&str], report: &mut Vec<String>) {
                         "{stack:?} {method} {path} round {round} {user:?}: {what}"
                     ));
                 };
-                if let Some(c) = a.headers.get("set-cookie") {
-                    if path == "/start" {
-                        jars.insert(user, c.split(';').next().unwrap().to_owned());
-                    }
+                if path == "/start"
+                    && let Some(c) = a.headers.get("set-cookie")
+                {
+                    jars.insert(user, c.split(';').next().unwrap().to_owned());
                 }
                 if let Some(id) = a.headers.get("x-request-id")
                     && !ids.insert(id.clone())
