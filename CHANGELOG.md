@@ -13,6 +13,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - **`HEAD` over HTTP/2 failed in the client** on a route served by `GET`: the answer had
   the body of the `GET`, which HTTP/2 does not allow, and the client reset the stream. It
   has the headers alone now, with the `Content-Length` of the body, as over HTTP/1.
+- A `204` or `304` a handler gave a body was sent with it over HTTP/2, and a `205` over
+  HTTP/1 too. HTTP does not allow a body there: it is dropped now.
 
 ## [0.0.14] - 2026-12-24
 

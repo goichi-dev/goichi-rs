@@ -817,8 +817,14 @@ impl Server {
         if let Some(hsts) = hsts {
             headers.entry(STRICT_TRANSPORT_SECURITY).or_insert(hsts);
         }
-        if bodyless {
-            res = head_only(res);
+        match res.status() {
+            StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT => {
+                *res.body_mut() = crate::Body::empty();
+                res.headers_mut().remove(CONTENT_LENGTH);
+            }
+            StatusCode::NOT_MODIFIED => *res.body_mut() = crate::Body::empty(),
+            _ if bodyless => res = head_only(res),
+            _ => {}
         }
         res
     }
