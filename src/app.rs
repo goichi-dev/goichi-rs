@@ -537,7 +537,8 @@ impl App {
     /// malformed host gets `400`, so the redirect cannot be bent into a
     /// `Location` of the client's choosing beyond the host it asked for.
     ///
-    /// ```no_run
+    #[cfg_attr(feature = "tls", doc = "```no_run")]
+    #[cfg_attr(not(feature = "tls"), doc = "```ignore")]
     /// # async fn run(app: goichi::App, tls: goichi::tls::TlsConfig) -> std::io::Result<()> {
     /// tokio::try_join!(
     ///     goichi::App::https_redirect(443).listen(":80"),
