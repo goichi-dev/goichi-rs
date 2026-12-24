@@ -7,7 +7,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use hyper::body::Incoming;
 use hyper::header::{
-    CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue, STRICT_TRANSPORT_SECURITY,
+    CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue, STRICT_TRANSPORT_SECURITY,
 };
 use hyper::service::service_fn;
 use hyper::{Method, Request, StatusCode, Version};
@@ -18,7 +18,7 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, compose};
 use crate::conn::{ActiveBody, ConnState, Guarded, Limits};
-use crate::context::with_body;
+use crate::context::{json_error, with_body};
 use crate::docs::Docs;
 use crate::route::{GroupEntry, Route, RouteEntry, RouteInfo};
 use crate::router::{Params, Router};
@@ -787,6 +787,7 @@ impl Server {
         if let Some(uri) = crate::path::normalize(req.uri()) {
             *req.uri_mut() = uri;
         }
+        let one_host = one_host(&mut req);
         let grpc = req
             .headers()
             .get(CONTENT_TYPE)
@@ -805,7 +806,11 @@ impl Server {
             self.limits.read,
             self.shutdown_rx.clone(),
         );
-        let mut res = Next::new(self.middleware.clone(), endpoint).run(ctx).await;
+        let mut res = if one_host {
+            Next::new(self.middleware.clone(), endpoint).run(ctx).await
+        } else {
+            json_error(StatusCode::BAD_REQUEST, "malformed request")
+        };
         if grpc {
             res = grpc_status(res);
         }
@@ -870,6 +875,26 @@ impl Server {
                 (endpoint, found.params, None)
             }
         }
+    }
+}
+
+/// Makes `Host` name the host of the request target when that has one, as RFC
+/// 9112 asks, so nothing reads one host while the cache key holds another. A
+/// request with two `Host` headers and no such target is refused.
+fn one_host(req: &mut Request<Incoming>) -> bool {
+    let target = req.uri().authority().map(|a| {
+        let a = a.as_str();
+        HeaderValue::from_str(a.rsplit_once('@').map_or(a, |(_, host)| host))
+    });
+    match target {
+        Some(Ok(host)) => {
+            if req.headers().contains_key(HOST) {
+                req.headers_mut().insert(HOST, host);
+            }
+            true
+        }
+        Some(Err(_)) => false,
+        None => req.headers().get_all(HOST).iter().nth(1).is_none(),
     }
 }
 

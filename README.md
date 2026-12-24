@@ -115,7 +115,7 @@ Rust apps can share one Redis.
 
 ```toml
 [dependencies]
-goichi = "0.0.15"
+goichi = "0.0.16"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde_json = "1"
 ```
@@ -360,7 +360,8 @@ several instances give `store(..)` an `IdempotencyStore`. It uses the keys
 and answer format of goichi (Go), so both can share one store. While the
 store fails, or holds only requests in flight, requests get `503` rather than
 run without protection. Place it behind a rate limit: every key is kept for
-the TTL.
+the TTL. Put `Compress` and `Cors` outside it, so a replay has their headers
+for the client that asks.
 
 ### Response cache
 
@@ -593,7 +594,7 @@ user information, `\`, `@`, `%` and non-ASCII characters in the authority. Only
 Enable the `tls` feature and serve TLS yourself, no proxy needed:
 
 ```toml
-goichi = { version = "0.0.15", features = ["tls"] }
+goichi = { version = "0.0.16", features = ["tls"] }
 ```
 
 ```rust
@@ -773,7 +774,7 @@ hold a worker for seconds; set depth and complexity limits on the schema
 ## HTTP client
 
 ```toml
-goichi = { version = "0.0.15", features = ["httpclient-tls"] }   # or "httpclient" for http:// only
+goichi = { version = "0.0.16", features = ["httpclient-tls"] }   # or "httpclient" for http:// only
 ```
 
 ```rust
@@ -944,7 +945,7 @@ build a `StreamableHttpService` with your `allowed_hosts` and pass it to
 Enable the `grpc` feature and hand `app.grpc` any tonic service:
 
 ```toml
-goichi = { version = "0.0.15", features = ["grpc"] }
+goichi = { version = "0.0.16", features = ["grpc"] }
 tonic = "0.14"
 ```
 
@@ -971,7 +972,7 @@ Enable the `connect` feature and serve a router built with the official
 code with `connectrpc-build`:
 
 ```toml
-goichi = { version = "0.0.15", features = ["connect"] }
+goichi = { version = "0.0.16", features = ["connect"] }
 connectrpc = "0.10"
 ```
 

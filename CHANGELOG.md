@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.16] - 2026-12-24
+
 ### Security
 
 - `Cache` leaves a request with an `X-API-Key` header alone, as it does one with
@@ -28,6 +30,16 @@ While the version is `0.0.x`, any release may contain breaking changes.
   just started a session, and gave it to the next visitor without a cookie. An answer whose session
   changed is not kept now. On an older version put `Cache` outside `Sessions`, or mark such
   answers `Private`.
+- **`Cache` outside your own authentication kept the answer of a request it marked `Private`**
+  with `c.set(Private)`, as the README shows, and gave it to other users and to clients who had
+  not signed in. The mark counts on both sides of `Cache` now. `Jwt` and requests with
+  `Authorization`, `X-API-Key` or a cookie were not affected. On an older version put `Cache`
+  inside the authentication, or mark the answer with `res.extensions_mut().insert(Private)`.
+- **A request could name two hosts**: one in its target (`GET http://a/ HTTP/1.1`, or `:authority`
+  over HTTP/2) and one in `Host`. `Cache` kept the answer under the second, so a handler that
+  builds links from `c.uri().authority()` could have links to another host kept for everybody.
+  `Host` names the host of the target now, as RFC 9112 asks, and a request with two `Host`
+  headers gets `400`. On an older version read the host from `Host` where it is there.
 
 ### Fixed
 
