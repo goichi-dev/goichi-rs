@@ -62,3 +62,10 @@ path = "fuzz_targets/redirect.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "hosts"
+path = "fuzz_targets/hosts.rs"
+test = false
+doc = false
+bench = false

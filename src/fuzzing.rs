@@ -16,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::app::{Server, serve_connection};
 use crate::file::{ByteRange, attachment, clean_name, parse_range};
 use crate::forwarded::{Cidr, canonical, client_ip};
-use crate::middleware::{Jwt, cache, compress, idempotency};
+use crate::middleware::{AllowedHosts, Jwt, cache, compress, idempotency};
 use crate::path::normalize;
 use crate::redirect::{check_external_url, check_local_path};
 use crate::router::{Router, decode};
@@ -210,6 +210,27 @@ pub fn redirect(data: &[u8], resolve: Resolve) {
     }
 }
 
+/// A link built from a host that was let in leads a browser to a host of the
+/// app.
+pub fn hosts(data: &[u8], resolve: Resolve) {
+    let guard = AllowedHosts::new([HOST, "*.good.example", "::1"]);
+    if !guard.allows(data) {
+        return;
+    }
+    let host = std::str::from_utf8(data).expect("a host that is let in is text");
+    assert!(
+        format!("https://{host}/reset").parse::<Uri>().is_ok(),
+        "a host that breaks a link"
+    );
+    if let Some(read) = resolve(&format!("https://{host}/reset")) {
+        let read = read.strip_suffix('.').unwrap_or(&read);
+        assert!(
+            read == HOST || read.ends_with(".good.example") || read == "[::1]",
+            "a host that was let in is not one of the app's"
+        );
+    }
+}
+
 /// Request headers never break a reader, and a client that is not a trusted
 /// proxy cannot choose its address.
 pub fn headers(data: &[u8]) {
@@ -364,6 +385,11 @@ mod tests {
         b"/\t/evil.example",
         b"https://good.example:443/a?b#c",
         b"https://good.example\\@evil.example",
+        b"GOOD.example.:443",
+        b"evil.example#.good.example",
+        b"a.good.example@evil.example",
+        b"[::01]:80",
+        b"::1",
         b"gzip;q=0.5, *;q=0, 10.0.0.1, ::ffff:192.0.2.7",
         b"\"a \\\" key\"",
         br#"{"c":1,"t":2,"v":{"a":[1.5e300,null]}}"#,
@@ -446,6 +472,11 @@ mod tests {
     #[test]
     fn redirects_hold() {
         run(|data| redirect(data, resolve));
+    }
+
+    #[test]
+    fn hosts_hold() {
+        run(|data| hosts(data, resolve));
     }
 
     #[test]

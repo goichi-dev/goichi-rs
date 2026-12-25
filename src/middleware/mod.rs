@@ -2,6 +2,7 @@
 //! or `Route::wrap`; the same instance protects every protocol the app
 //! serves.
 
+mod allowed_hosts;
 pub(crate) mod cache;
 pub(crate) mod compress;
 mod cors;
@@ -14,6 +15,7 @@ mod request_id;
 mod timeout;
 mod webhook;
 
+pub use allowed_hosts::AllowedHosts;
 pub(crate) use cache::PrivateSeen;
 pub use cache::{Cache, CacheStore, Private};
 pub use compress::Compress;
