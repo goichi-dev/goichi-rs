@@ -74,7 +74,8 @@ pub struct Config {
     /// The most connections served at once, TLS handshakes in progress
     /// included. When it is reached the server stops accepting until one
     /// closes; new clients wait in the operating system's backlog. The
-    /// default is 10 000.
+    /// default is 10 000. Open WebSockets are not counted here but for each
+    /// route, by `Route::ws_max_connections`.
     pub max_connections: usize,
     /// How long the requests that are running may go on once the app was
     /// asked to stop. What still runs then is cut and `App::listen` returns

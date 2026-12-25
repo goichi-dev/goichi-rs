@@ -446,6 +446,20 @@ the sites that may connect, your own too, also when a proxy in front changes `Ho
 app.ws("/echo", echo).ws_origins(["https://app.example.com"]);
 ```
 
+A route keeps at most 10 000 sockets open; over that the upgrade gets `503`. A client that
+is silent for 60 seconds and does not answer a ping is taken for gone: `recv` returns `None`.
+Browsers and WebSocket libraries answer pings by themselves. Both can be changed:
+
+```rust
+app.ws("/echo", echo)
+    .ws_max_connections(500)
+    .ws_pong_wait(Duration::from_secs(20));
+```
+
+The client is only looked after while the handler waits in `recv`, so one that mostly sends
+waits for both, as in the `tokio::select!` of the
+[`pubsub` docs](https://docs.rs/goichi/latest/goichi/pubsub/).
+
 ## Cookies
 
 ```rust
@@ -1072,7 +1086,8 @@ let app = App::with_config(Config {
   HTTP/2) that sit idle between requests. Timers stop while a handler runs,
   and WebSocket connections are not subject to the read or idle deadline.
 - `max_connections` (default 10 000, TLS handshakes included) makes the
-  server stop accepting until a connection closes.
+  server stop accepting until a connection closes. Open WebSockets are counted
+  for each route instead (`ws_max_connections`), so they cannot use it up.
 - None of them can be switched off: a zero value panics in `App::with_config`.
 
 ## Stopping the server

@@ -35,6 +35,7 @@ pub(crate) struct ConnState {
     limits: Limits,
     active: AtomicUsize,
     upgraded: AtomicBool,
+    heard: AtomicBool,
     write_stalled: AtomicBool,
     idle_since: AtomicU64,
     first_byte: AtomicU64,
@@ -54,6 +55,7 @@ impl ConnState {
             limits,
             active: AtomicUsize::new(0),
             upgraded: AtomicBool::new(false),
+            heard: AtomicBool::new(false),
             write_stalled: AtomicBool::new(false),
             idle_since: AtomicU64::new(0),
             first_byte: AtomicU64::new(0),
@@ -80,6 +82,11 @@ impl ConnState {
         self.reader.wake();
     }
 
+    /// Whether an upgraded socket got anything since this was last asked.
+    pub(crate) fn heard(&self) -> bool {
+        self.heard.swap(false, Ordering::SeqCst)
+    }
+
     fn read_deadline(&self) -> Option<Instant> {
         if self.upgraded.load(Ordering::SeqCst) || self.active.load(Ordering::SeqCst) > 0 {
             return None;
@@ -104,7 +111,9 @@ impl ConnState {
     }
 
     fn bytes_arrived(&self) {
-        if self.active.load(Ordering::SeqCst) == 0 && !self.upgraded.load(Ordering::SeqCst) {
+        if self.upgraded.load(Ordering::SeqCst) {
+            self.heard.store(true, Ordering::SeqCst);
+        } else if self.active.load(Ordering::SeqCst) == 0 {
             let _ = self.first_byte.compare_exchange(
                 UNSET,
                 self.now(),

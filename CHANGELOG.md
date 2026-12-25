@@ -15,6 +15,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - `App::stopper` returns a handle that stops the app from code, for a test, a Windows service
   or a route of your own, and `Config::shutdown_timeout` (5 seconds) is the time that running
   requests have to finish.
+- `Route::ws_max_connections` and `Route::ws_pong_wait` set the two limits of a WebSocket route
+  described under Fixed.
 
 ### Changed
 
@@ -30,7 +32,11 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - **SIGTERM ended the process at once.** systemd, Docker and Kubernetes stop an app with it, so
   every deploy cut the requests that were running. Ctrl-C cut them too: `listen` returned without
   waiting. `proxy::TcpProxy` listens for SIGTERM as well.
-
+- **Nothing limited the open WebSockets of an app, and one whose client had vanished stayed open
+  for good.** `max_connections` never counted them. A route keeps at most 10 000 open now and
+  answers `503` over that, and `WebSocket::recv` pings a silent client and returns `None` when it
+  sends nothing for 60 seconds. A client that does not answer pings and is silent for longer needs
+  a longer `ws_pong_wait`.
 - A gRPC call that middleware refuses keeps the headers of middleware, such as
   `Access-Control-Allow-Credentials`, the whole `Vary`, `Set-Cookie` and `WWW-Authenticate`. A
   page that calls gRPC-Web with cookies could not read the refusal.
