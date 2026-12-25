@@ -312,6 +312,26 @@ retry-after: 1
   token, session data) with text an attacker controls: the compressed size
   can leak the secret (BREACH).
 
+### Allowed hosts
+
+```rust
+use goichi::middleware::AllowedHosts;
+
+app.wrap(AllowedHosts::new(["example.com", "*.example.com"]).skip_paths(["/healthz"]));
+```
+
+`AllowedHosts` answers only requests sent to the app's own names and the rest
+with `403`. Use it for an app on a private network or a developer's machine,
+where a site could otherwise point its own name at the app's address and read
+the answers from a visitor's browser (DNS rebinding; the origin check of
+WebSockets takes such a site for the same host), and for one that builds links
+from the `Host` header, such as those in a password-reset mail. `*.example.com`
+does not cover `example.com`. Any port is accepted. Behind a proxy, list the
+name the proxy sends. Names not known at startup, such as customers' domains,
+go through `.or(|host| ...)`, or `AllowedHosts::check(|host| ...)` when there
+are no others. `skip_paths` answers a path for any host. It is not
+authentication: a client that is not a browser can send any `Host`.
+
 ### Webhook signatures
 
 ```rust

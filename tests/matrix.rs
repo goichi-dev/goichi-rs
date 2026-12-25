@@ -28,7 +28,8 @@ use common::start;
 use connect_echo::EchoExt;
 use futures_util::future::join_all;
 use goichi::middleware::{
-    Cache, Compress, Cors, Idempotency, Jwt, RateLimit, RequestId, Timeout, Webhook, WebhookScheme,
+    AllowedHosts, Cache, Compress, Cors, Idempotency, Jwt, RateLimit, RequestId, Timeout, Webhook,
+    WebhookScheme,
 };
 use goichi::proxy::Proxy;
 use goichi::sse::SseEvent;
@@ -680,6 +681,29 @@ async fn an_unsigned_webhook_runs_nothing() {
                         &what,
                     )
                     .await;
+                }),
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_for_another_host_runs_nothing() {
+    for place in PLACES {
+        join_all(
+            SERVED
+                .iter()
+                .filter(|s| placed(**s, place))
+                .map(|&served| async move {
+                    let what = format!("{served:?} behind AllowedHosts on {place:?}");
+                    let good = Req::to(served);
+                    let own = layer(AllowedHosts::new(["localhost"]));
+                    permitted(&target(served, place, &[own]).await, &good, &what).await;
+                    let other = layer(AllowedHosts::new(["app.example"]));
+                    let t = target(served, place, &[other]).await;
+                    refused(&t, &attacks(&good), &what).await;
+                    let forwarded = good.with("X-Forwarded-Host", "app.example");
+                    refused(&t, &attacks(&forwarded), &what).await;
                 }),
         )
         .await;
