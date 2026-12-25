@@ -17,6 +17,7 @@ mod connect_echo {
 }
 
 use std::convert::Infallible;
+use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -412,6 +413,43 @@ impl Req {
 struct Answer {
     status: u16,
     raw: String,
+    bytes: Vec<u8>,
+}
+
+impl Answer {
+    fn values(&self, name: &str) -> Vec<&str> {
+        let head = self.raw.split("\r\n\r\n").next().unwrap_or_default();
+        head.lines()
+            .filter_map(|l| l.split_once(": "))
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v)
+            .collect()
+    }
+
+    /// The body as a client reads it, after chunks and gzip.
+    fn text(&self) -> String {
+        let end = self.bytes.windows(4).position(|w| w == b"\r\n\r\n");
+        let mut raw = &self.bytes[end.unwrap() + 4..];
+        let mut body = raw.to_vec();
+        if self.values("transfer-encoding") == ["chunked"] {
+            body.clear();
+            while let Some(line) = raw.windows(2).position(|w| w == b"\r\n") {
+                let size = std::str::from_utf8(&raw[..line]).unwrap();
+                let size = usize::from_str_radix(size, 16).unwrap();
+                raw = &raw[line + 2..];
+                body.extend_from_slice(&raw[..size]);
+                raw = &raw[(size + 2).min(raw.len())..];
+            }
+        }
+        if self.values("content-encoding") == ["gzip"] {
+            let mut plain = Vec::new();
+            flate2::read::GzDecoder::new(&body[..])
+                .read_to_end(&mut plain)
+                .unwrap();
+            body = plain;
+        }
+        String::from_utf8_lossy(&body).into_owned()
+    }
 }
 
 fn is_complete(method: &str, raw: &[u8]) -> bool {
@@ -447,10 +485,12 @@ async fn fire(addr: SocketAddr, req: &Req) -> Answer {
     };
     let done = tokio::time::timeout(Duration::from_secs(5), read).await;
     assert!(done.is_ok(), "no whole answer to {req:?}: {raw:?}");
-    let raw = String::from_utf8_lossy(&raw).into_owned();
+    let bytes = raw;
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
     Answer {
         status: raw.get(9..12).and_then(|s| s.parse().ok()).unwrap_or(0),
         raw,
+        bytes,
     }
 }
 
@@ -732,6 +772,89 @@ async fn a_guard_that_refuses_or_panics_stops_every_protocol() {
                         let t = target(served, place, std::slice::from_ref(guard)).await;
                         let good = Req::to(served);
                         refused(&t, &attacks(&good)[..12], &what).await;
+                    }),
+            )
+            .await;
+        }
+    }
+}
+
+/// What middleware adds to an answer is there whatever serves it, and on a
+/// refusal too: a browser hides an answer without its CORS headers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn headers_of_middleware_reach_the_client_of_every_protocol() {
+    const ORIGIN: &str = "https://app.example";
+    async fn refuse(c: Context, _: Next) -> Result<Response> {
+        let mut res = c.text("no")?;
+        *res.status_mut() = StatusCode::FORBIDDEN;
+        Ok(res)
+    }
+    for guarded in [false, true] {
+        for place in PLACES {
+            join_all(
+                SERVED
+                    .iter()
+                    .filter(|s| placed(**s, place))
+                    .map(|&served| async move {
+                        let what = format!("{served:?} on {place:?}, refused: {guarded}");
+                        let cors = Cors::new().allow_origins([ORIGIN]).allow_credentials(true);
+                        let mut layers = vec![
+                            layer(RequestId::new()),
+                            layer(cors),
+                            layer(Compress::new().min_size(1)),
+                        ];
+                        if guarded {
+                            layers.push(layer(refuse));
+                        }
+                        let t = target(served, place, &layers).await;
+                        let good = Req::to(served)
+                            .with("X-Request-ID", "matrix-7")
+                            .with("Accept-Encoding", "gzip");
+                        let own = fire(t.addr, &good.clone().with("Origin", ORIGIN)).await;
+                        let raw = &own.raw;
+                        assert_eq!(own.values("x-request-id"), ["matrix-7"], "{what}\n{raw}");
+                        if !matches!(served, Served::Ws | Served::ProxyWs) || guarded {
+                            assert_eq!(
+                                own.values("access-control-allow-origin"),
+                                [ORIGIN],
+                                "{what}\n{raw}"
+                            );
+                            assert_eq!(
+                                own.values("access-control-allow-credentials"),
+                                ["true"],
+                                "{what}\n{raw}"
+                            );
+                            let vary = own.values("vary").join(",").to_ascii_lowercase();
+                            assert!(vary.contains("origin"), "{what}\n{raw}");
+                            let text = own.text();
+                            if guarded {
+                                let grpc = own.values("grpc-status") == ["7"];
+                                assert!(own.status == 403 && text == "no" || grpc, "{what}\n{raw}");
+                            } else if served != Served::Mcp {
+                                assert!(text.contains(ANSWER), "{what}: {text}\n{raw}");
+                            }
+                        } else {
+                            assert!(own.values("content-encoding").is_empty(), "{what}\n{raw}");
+                        }
+                        let other = good.clone().with("Origin", "https://evil.example");
+                        let other = fire(t.addr, &other).await;
+                        assert!(
+                            other.values("access-control-allow-origin").is_empty()
+                                && other.values("access-control-allow-credentials").is_empty(),
+                            "{what}\n{}",
+                            other.raw
+                        );
+                        if place == Place::App {
+                            let before = t.hits.count();
+                            let ask = fire(t.addr, &good.preflight()).await;
+                            assert_eq!(
+                                ask.values("access-control-allow-origin"),
+                                [ORIGIN],
+                                "{what}\n{}",
+                                ask.raw
+                            );
+                            assert_eq!(t.hits.count(), before, "{what}: a preflight ran it");
+                        }
                     }),
             )
             .await;
