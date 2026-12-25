@@ -21,7 +21,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - When the app stops, `listen` returns after the running requests have finished, and with
   `TimedOut` when some had to be cut. `WebSocket::recv` sends the client a close frame with code
   1001 and returns `None`. The handler of a WebSocket or event stream that does not notice the
-  stop is dropped after a second.
+  stop is dropped after a second, and the open event stream of an MCP server, a mounted service
+  or a proxy ends then.
 - `Config` has a new field: end a literal that names every field with `..Config::default()`.
 
 ### Fixed

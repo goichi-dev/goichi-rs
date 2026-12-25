@@ -1100,7 +1100,8 @@ tokio::spawn(async move {
 
 An event stream or a WebSocket never ends by itself, so its handler is told: `closed()` of a
 stream resolves, and `recv()` of a WebSocket sends the client a close frame (1001) and returns
-`None`. A handler that waits for neither is dropped after a second.
+`None`. A handler that waits for neither is dropped after a second. The open streams of an MCP
+server, a mounted service or a proxy end after a second too.
 
 ## Errors
 

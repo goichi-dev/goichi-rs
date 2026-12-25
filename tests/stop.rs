@@ -456,6 +456,33 @@ async fn a_websocket_that_does_not_listen_is_dropped() {
     drop(client);
 }
 
+/// Behind the proxy nobody tells the two sides of a WebSocket.
+#[cfg(feature = "proxy")]
+#[tokio::test]
+async fn a_proxied_websocket_does_not_hold_the_stop() {
+    let mut upstream = App::new();
+    upstream.ws("/ws", |_: Context, mut ws: WebSocket| async move {
+        while let Some(Ok(_)) = ws.recv().await {}
+    });
+    let upstream = common::start(upstream).await;
+    let mut app = App::new();
+    let proxy = goichi::proxy::Proxy::builder([format!("http://{upstream}")]).build();
+    app.proxy("/ws", proxy);
+    let app = Running::start(app).await;
+    let client = tokio_tungstenite::client_async(
+        format!("ws://{}/ws", app.addr),
+        TcpStream::connect(app.addr).await.unwrap(),
+    )
+    .await
+    .unwrap();
+    pause().await;
+
+    let (took, served) = app.stop().await;
+    served.unwrap();
+    assert!(took < Duration::from_secs(3), "returned after {took:?}");
+    drop(client);
+}
+
 #[tokio::test]
 async fn http2_requests_finish_and_idle_connections_close() {
     let mut app = App::new();
