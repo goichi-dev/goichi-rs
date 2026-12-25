@@ -13,6 +13,12 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - `middleware::AllowedHosts` answers only requests sent to the app's own names, against DNS
   rebinding and made-up `Host` headers, for every protocol but MQTT.
 
+### Fixed
+
+- A gRPC call that middleware refuses keeps the headers of middleware, such as
+  `Access-Control-Allow-Credentials`, the whole `Vary`, `Set-Cookie` and `WWW-Authenticate`. A
+  page that calls gRPC-Web with cookies could not read the refusal.
+
 ## [0.0.16] - 2026-12-24
 
 ### Security

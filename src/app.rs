@@ -7,7 +7,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use hyper::body::Incoming;
 use hyper::header::{
-    CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue, STRICT_TRANSPORT_SECURITY,
+    ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH,
+    CONTENT_LOCATION, CONTENT_RANGE, CONTENT_TYPE, ETAG, HOST, HeaderName, HeaderValue,
+    LAST_MODIFIED, STRICT_TRANSPORT_SECURITY, TRAILER, TRANSFER_ENCODING,
 };
 use hyper::service::service_fn;
 use hyper::{Method, Request, StatusCode, Version};
@@ -930,21 +932,25 @@ fn grpc_status(res: Response) -> Response {
         .canonical_reason()
         .unwrap_or("error")
         .to_ascii_lowercase();
-    let (parts, _) = res.into_parts();
     let mut out = Response::new(crate::Body::empty());
+    *out.headers_mut() = res.into_parts().0.headers;
     let headers = out.headers_mut();
     for name in [
-        "x-request-id",
-        "vary",
-        "access-control-allow-origin",
-        "retry-after",
+        CONTENT_LENGTH,
+        CONTENT_ENCODING,
+        CONTENT_LANGUAGE,
+        CONTENT_LOCATION,
+        CONTENT_RANGE,
+        CONTENT_DISPOSITION,
+        ACCEPT_RANGES,
+        ETAG,
+        LAST_MODIFIED,
+        TRANSFER_ENCODING,
+        TRAILER,
     ] {
-        if let Some(value) = parts.headers.get(name) {
-            headers.insert(HeaderName::from_static(name), value.clone());
-        }
+        headers.remove(name);
     }
-    if let Some(ms) = parts
-        .headers
+    if let Some(ms) = headers
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
