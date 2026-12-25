@@ -12,8 +12,23 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 - `middleware::AllowedHosts` answers only requests sent to the app's own names, against DNS
   rebinding and made-up `Host` headers, for every protocol but MQTT.
+- `App::stopper` returns a handle that stops the app from code, for a test, a Windows service
+  or a route of your own, and `Config::shutdown_timeout` (5 seconds) is the time that running
+  requests have to finish.
+
+### Changed
+
+- When the app stops, `listen` returns after the running requests have finished, and with
+  `TimedOut` when some had to be cut. `WebSocket::recv` sends the client a close frame with code
+  1001 and returns `None`. The handler of a WebSocket or event stream that does not notice the
+  stop is dropped after a second.
+- `Config` has a new field: end a literal that names every field with `..Config::default()`.
 
 ### Fixed
+
+- **SIGTERM ended the process at once.** systemd, Docker and Kubernetes stop an app with it, so
+  every deploy cut the requests that were running. Ctrl-C cut them too: `listen` returned without
+  waiting. `proxy::TcpProxy` listens for SIGTERM as well.
 
 - A gRPC call that middleware refuses keeps the headers of middleware, such as
   `Access-Control-Allow-Credentials`, the whole `Vary`, `Set-Cookie` and `WWW-Authenticate`. A

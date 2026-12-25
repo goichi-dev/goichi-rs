@@ -740,7 +740,7 @@ no-cache` and `X-Accel-Buffering: no`. Each line of `data` becomes its own
 CR, LF or NUL is refused with `SseError::InvalidField`. A `: ping` comment goes
 out every 15 seconds. Once the client has gone, `send` fails with
 `SseError::Closed` and `closed()` resolves; `closed()` also resolves when the
-server shuts down. A panic in the stream task is logged and never stops the
+app [stops](#stopping-the-server). A panic in the stream task is logged and never stops the
 server.
 
 ## Testing
@@ -1074,6 +1074,33 @@ let app = App::with_config(Config {
 - `max_connections` (default 10 000, TLS handshakes included) makes the
   server stop accepting until a connection closes.
 - None of them can be switched off: a zero value panics in `App::with_config`.
+
+## Stopping the server
+
+`listen` stops on Ctrl-C and on SIGTERM, which systemd, Docker and Kubernetes send. New
+connections are refused at once, the requests that are running have
+`Config::shutdown_timeout` (default 5 s) to finish, and then `listen` returns. What the app
+opened itself is closed after it:
+
+```rust
+app.listen(":3000").await?;
+pool.close().await;
+```
+
+It returns an error of kind `TimedOut` when requests had to be cut. To stop from code, take a
+handle before `listen`:
+
+```rust
+let stopper = app.stopper();
+tokio::spawn(async move {
+    let _ = service_stopped.await;
+    stopper.stop();
+});
+```
+
+An event stream or a WebSocket never ends by itself, so its handler is told: `closed()` of a
+stream resolves, and `recv()` of a WebSocket sends the client a close frame (1001) and returns
+`None`. A handler that waits for neither is dropped after a second.
 
 ## Errors
 
