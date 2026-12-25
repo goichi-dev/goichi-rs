@@ -313,7 +313,7 @@ async fn an_event_stream_ends_and_its_handler_finishes() {
 #[tokio::test]
 async fn an_event_stream_that_does_not_listen_is_dropped() {
     let mut app = App::new();
-    app.get("/events", |c: Context| async move {
+    app.get("/ticks", |c: Context| async move {
         c.sse(|stream| async move {
             loop {
                 stream.send(&SseEvent::data("tick")).await?;
@@ -321,16 +321,26 @@ async fn an_event_stream_that_does_not_listen_is_dropped() {
             }
         })
     });
+    app.get("/silent", |c: Context| async move {
+        c.sse(|stream| async move {
+            stream.send(&SseEvent::data("one")).await?;
+            std::future::pending().await
+        })
+    });
     let app = Running::start(app).await;
     let addr = app.addr;
-    let events = tokio::spawn(async move { send(addr, "GET", "/events", &[]).await });
+    let clients = ["/ticks", "/silent"]
+        .map(|path| tokio::spawn(async move { send(addr, "GET", path, &[]).await }));
     pause().await;
 
     let (took, served) = app.stop().await;
     served.unwrap();
     assert!(took < Duration::from_secs(3), "returned after {took:?}");
-    let events = events.await.unwrap();
-    assert!(events.body.ends_with("0\r\n\r\n"), "{}", events.body);
+    for client in clients {
+        let events = client.await.unwrap().body;
+        assert!(events.contains("data: "), "{events}");
+        assert!(events.ends_with("0\r\n\r\n"), "{events}");
+    }
 }
 
 /// A service that does not know of the stop. Its answer to a `GET` has no
@@ -403,6 +413,7 @@ async fn a_websocket_is_told_and_its_handler_finishes() {
                 let _ = ws.send(message).await;
             }
             assert!(ws.recv().await.is_none());
+            drop(ws);
             tokio::time::sleep(CLEANUP).await;
             seen.store(true, Ordering::SeqCst);
         }
