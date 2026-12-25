@@ -91,6 +91,8 @@ async fn a_route_keeps_no_more_sockets_open_than_its_limit() {
     let (_, _first) = silent(addr, "/ws").await;
     let (_, second) = silent(addr, "/ws").await;
 
+    let (over, _third) = silent(addr, "/ws").await;
+    assert_eq!(over, 503);
     let refused = send(
         addr,
         "GET",
