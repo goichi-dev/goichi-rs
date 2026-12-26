@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.17] - 2026-12-27
+
 ### Added
 
 - `middleware::AllowedHosts` answers only requests sent to the app's own names, against DNS
