@@ -347,7 +347,7 @@ pub fn connection(data: &[u8]) {
     let peer = PEER.parse().expect("an address");
     let answer = app.runtime.block_on(async {
         let (mut client, io) = tokio::io::duplex(64 * 1024);
-        let serve = serve_connection(app.server.clone(), io, peer, None);
+        let serve = serve_connection(app.server.clone(), io, peer, None, None);
         let talk = async {
             let _ = client.write_all(data).await;
             let _ = client.shutdown().await;

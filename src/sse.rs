@@ -4,6 +4,8 @@ use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -13,8 +15,10 @@ use http_body_util::StreamBody;
 use hyper::StatusCode;
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use serde::Serialize;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
+use crate::conn::ConnState;
+use crate::stop::Stop;
 use crate::{Body, Context, Error, Response, Result};
 
 const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -83,7 +87,8 @@ impl From<SseError> for Error {
 #[derive(Clone)]
 pub struct SseStream {
     tx: mpsc::Sender<Bytes>,
-    shutdown: watch::Receiver<bool>,
+    stop: Stop,
+    heard: Arc<AtomicBool>,
 }
 
 impl SseStream {
@@ -114,19 +119,25 @@ impl SseStream {
         .await
     }
 
-    /// Resolves when the client has gone or the server is shutting down. A
-    /// stream that waits on other work should `select!` on it.
+    /// Resolves when the client has gone or the app stops. A stream that
+    /// waits on other work should `select!` on it: it may then finish what it
+    /// does within `Config::shutdown_timeout`, while one that asks neither
+    /// this nor `is_closed` is dropped a second after the stop, or after half
+    /// of a shorter `shutdown_timeout`.
     pub async fn closed(&self) {
-        let mut shutdown = self.shutdown.clone();
         tokio::select! {
             _ = self.tx.closed() => {}
-            _ = shutdown.wait_for(|stop| *stop) => {}
+            _ = self.stop.wait() => self.heard.store(true, Ordering::SeqCst),
         }
     }
 
-    /// Whether the client has gone or the server is shutting down.
+    /// Whether the client has gone or the app stops.
     pub fn is_closed(&self) -> bool {
-        self.tx.is_closed() || *self.shutdown.borrow()
+        let stopping = self.stop.begun();
+        if stopping {
+            self.heard.store(true, Ordering::SeqCst);
+        }
+        stopping || self.tx.is_closed()
     }
 }
 
@@ -142,8 +153,8 @@ impl Context {
     /// A `: ping` comment is sent every 15 seconds, which keeps proxies from
     /// closing an idle connection and lets a silent stream notice that the
     /// client has gone. Once it has, `send` fails with `SseError::Closed`
-    /// and `closed` resolves; `closed` also resolves when the server shuts
-    /// down. An error returned by `stream` is logged, unless it is
+    /// and `closed` resolves; `closed` also resolves when the app stops, which
+    /// ends the stream. An error returned by `stream` is logged, unless it is
     /// `SseError::Closed`. A panic in `stream` ends the stream and is logged;
     /// it never stops the server.
     ///
@@ -158,10 +169,11 @@ impl Context {
         let (tx, mut rx) = mpsc::channel::<Bytes>(BUFFER);
         let sender = SseStream {
             tx,
-            shutdown: self.shutdown(),
+            stop: self.conn().stop.clone(),
+            heard: Arc::default(),
         };
         let label = format!("{} {}", self.method(), self.path());
-        tokio::spawn(run(sender, stream, label));
+        tokio::spawn(run(sender, stream, label, self.conn().clone()));
 
         let frames = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx))
             .map(|chunk| Ok::<_, Infallible>(Frame::data(chunk)));
@@ -178,14 +190,18 @@ impl Context {
     }
 }
 
-async fn run<F, Fut>(sender: SseStream, stream: F, label: String)
+async fn run<F, Fut>(sender: SseStream, stream: F, label: String, _open: Arc<ConnState>)
 where
     F: FnOnce(SseStream) -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
     let heartbeat = tokio::spawn(heartbeat(sender.tx.clone()));
+    let (stop, heard) = (sender.stop.clone(), sender.heard.clone());
     let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| stream(sender))) {
-        Ok(future) => AssertUnwindSafe(future).catch_unwind().await,
+        Ok(future) => tokio::select! {
+            outcome = AssertUnwindSafe(future).catch_unwind() => outcome,
+            _ = stop.dismissed(&heard) => Ok(Ok(())),
+        },
         Err(panic) => Err(panic),
     };
     heartbeat.abort();
@@ -286,10 +302,14 @@ mod tests {
     #[tokio::test]
     async fn closed_resolves_on_shutdown() {
         let (tx, _rx) = mpsc::channel(1);
-        let (stop, shutdown) = watch::channel(false);
-        let s = SseStream { tx, shutdown };
+        let stop = Stop::new(Duration::from_secs(1));
+        let s = SseStream {
+            tx,
+            stop: stop.clone(),
+            heard: Arc::default(),
+        };
         assert!(!s.is_closed());
-        stop.send_replace(true);
+        stop.begin();
         tokio::time::timeout(Duration::from_secs(1), s.closed())
             .await
             .unwrap();

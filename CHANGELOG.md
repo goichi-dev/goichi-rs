@@ -8,6 +8,27 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `App::stopper` returns a handle that stops the app from code, for a test, a Windows service
+  or a route of your own, and `Config::shutdown_timeout` (5 seconds) is the time that running
+  requests have to finish.
+
+### Changed
+
+- When the app stops, `listen` returns after the running requests have finished, and with
+  `TimedOut` when some had to be cut. `WebSocket::recv` sends the client a close frame with code
+  1001 and returns `None`. The handler of a WebSocket or event stream that does not notice the
+  stop is dropped after a second, and the open event stream of an MCP server, a mounted service
+  or a proxy ends then.
+- `Config` has a new field: end a literal that names every field with `..Config::default()`.
+
+### Fixed
+
+- **SIGTERM ended the process at once.** systemd, Docker and Kubernetes stop an app with it, so
+  every deploy cut the requests that were running. Ctrl-C cut them too: `listen` returned without
+  waiting. `proxy::TcpProxy` listens for SIGTERM as well.
+
 ## [0.0.17] - 2026-12-26
 
 ### Added
