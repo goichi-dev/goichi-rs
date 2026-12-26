@@ -376,12 +376,12 @@ impl ProxyBuilder {
     /// `proxy-tls` feature is off.
     pub fn build(self) -> Proxy {
         #[cfg(not(feature = "proxy-tls"))]
-        if let Some(t) = self
+        if self
             .targets
             .iter()
-            .find(|t| t.address.starts_with("https://"))
+            .any(|t| t.address.starts_with("https://"))
         {
-            panic!("proxy: {} needs the proxy-tls feature", t.address);
+            panic!("proxy: an https:// target needs the proxy-tls feature");
         }
         #[cfg(feature = "proxy-tls")]
         let client = https_client(self.tls);
