@@ -4,11 +4,15 @@
 //! may open a WebSocket, as browsers do not ask it: a page of another site is
 //! refused with `403` unless `Route::ws_origins` lists its origin.
 
-use std::future::Future;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::{self, Poll};
+use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use bytes::Bytes;
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use hyper::StatusCode;
 use hyper::header::{
     CONNECTION, HOST, HeaderValue, ORIGIN, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY,
@@ -16,35 +20,131 @@ use hyper::header::{
 };
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
+use tokio::time::Sleep;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
+use tokio_tungstenite::tungstenite::Error as WsError;
 pub use tokio_tungstenite::tungstenite::Message;
 pub use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::chain::BoxHandler;
+use crate::conn::ConnState;
 use crate::context::{empty, json_error};
 use crate::stop::Stopping;
 use crate::{BoxFuture, Context, Error, Response, Result};
 
 const MAX_MESSAGE: usize = 16 << 20;
+const MAX_CONNECTIONS: usize = 10_000;
+const PONG_WAIT: Duration = Duration::from_secs(60);
+const PING: &[u8] = b"goichi";
 
 /// The origins `Route::ws_origins` lists.
 #[derive(Clone)]
 pub(crate) struct Origins(pub(crate) Arc<[String]>);
+
+/// The number `Route::ws_max_connections` sets.
+#[derive(Clone, Copy)]
+pub(crate) struct MaxConnections(pub(crate) usize);
+
+/// The time `Route::ws_pong_wait` sets.
+#[derive(Clone, Copy)]
+pub(crate) struct PongWait(pub(crate) Duration);
+
+/// A place among the open sockets of a route.
+struct Place(Arc<AtomicUsize>);
+
+impl Place {
+    fn take(open: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        let before = open.fetch_add(1, Ordering::SeqCst);
+        let place = Self(open.clone());
+        (before < max).then_some(place)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Finds out whether a silent client is still there. A ping goes out every
+/// half of the wait, and a client that sent nothing between two is gone.
+struct Heartbeat {
+    conn: Arc<ConnState>,
+    every: Duration,
+    next: Pin<Box<Sleep>>,
+    pinged: bool,
+    unsent: bool,
+    gone: bool,
+}
+
+impl Heartbeat {
+    fn new(conn: Arc<ConnState>, wait: Duration) -> Self {
+        let every = wait / 2;
+        Self {
+            conn,
+            every,
+            next: Box::pin(tokio::time::sleep(every)),
+            pinged: false,
+            unsent: false,
+            gone: false,
+        }
+    }
+
+    /// The next message of the client, or `None` when it is closed or gone.
+    fn poll_message(
+        &mut self,
+        socket: &mut WebSocketStream<TokioIo<Upgraded>>,
+        cx: &mut task::Context<'_>,
+    ) -> Poll<Option<std::result::Result<Message, WsError>>> {
+        if self.gone {
+            return Poll::Ready(None);
+        }
+        let mut socket = Pin::new(socket);
+        while let Poll::Ready(message) = socket.as_mut().poll_next(cx) {
+            if !matches!(&message, Some(Ok(Message::Pong(data))) if data == PING) {
+                return Poll::Ready(message);
+            }
+        }
+        while self.next.as_mut().poll(cx).is_ready() {
+            if !self.conn.heard() && self.pinged {
+                self.gone = true;
+                return Poll::Ready(None);
+            }
+            self.pinged = true;
+            self.unsent = true;
+            self.next.set(tokio::time::sleep(self.every));
+            if socket.as_mut().poll_ready(cx).is_ready() {
+                let ping = Message::Ping(Bytes::from_static(PING));
+                let _ = socket.as_mut().start_send(ping);
+            }
+        }
+        if self.unsent && socket.as_mut().poll_flush(cx).is_ready() {
+            self.unsent = false;
+        }
+        Poll::Pending
+    }
+}
 
 /// An open WebSocket connection.
 pub struct WebSocket {
     inner: WebSocketStream<TokioIo<Upgraded>>,
     stopping: Stopping,
     heard: Arc<AtomicBool>,
+    heartbeat: Heartbeat,
 }
 
 impl WebSocket {
     /// Waits for the next message. Returns `None` once the connection is
     /// closed. Pings are answered automatically.
+    ///
+    /// While this waits, a silent client is pinged, and `None` is returned for
+    /// one that does not answer: see `Route::ws_pong_wait`. A handler that only
+    /// sends has to call it too, to notice a client that went away. It can be
+    /// one branch of a `tokio::select!`; no message is lost when another wins.
     ///
     /// When the app stops, the client gets a close frame with code 1001 and
     /// this returns `None`. The handler may then finish what it does within
@@ -54,7 +154,7 @@ impl WebSocket {
         tokio::select! {
             biased;
             _ = &mut self.stopping => {}
-            message = self.inner.next() => {
+            message = poll_fn(|cx| self.heartbeat.poll_message(&mut self.inner, cx)) => {
                 return message.map(|m| m.map_err(|e| Error::bad_request(e.to_string())));
             }
         }
@@ -100,8 +200,10 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     let handler = Arc::new(handler);
+    let places = Arc::new(AtomicUsize::new(0));
     Arc::new(move |mut c: Context| {
         let handler = handler.clone();
+        let places = places.clone();
         Box::pin(async move {
             let accept = match handshake(&c) {
                 Ok(accept) => accept,
@@ -110,7 +212,16 @@ where
             let Some(on_upgrade) = c.take_upgrade() else {
                 return Ok(upgrade_required());
             };
+            let max = c.get::<MaxConnections>().map_or(MAX_CONNECTIONS, |m| m.0);
+            let Some(place) = Place::take(&places, max) else {
+                return Ok(json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "too many connections",
+                ));
+            };
+            let pong_wait = c.get::<PongWait>().map_or(PONG_WAIT, |w| w.0);
             tokio::spawn(async move {
+                let _place = place;
                 let Ok(upgraded) = on_upgrade.await else {
                     return;
                 };
@@ -129,6 +240,7 @@ where
                     inner,
                     stopping: Stopping::new(open.stop.clone()),
                     heard: heard.clone(),
+                    heartbeat: Heartbeat::new(open.clone(), pong_wait),
                 };
                 tokio::select! {
                     _ = handler(c, socket) => {}
