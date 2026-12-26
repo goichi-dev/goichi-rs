@@ -10,8 +10,6 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
-- `middleware::AllowedHosts` answers only requests sent to the app's own names, against DNS
-  rebinding and made-up `Host` headers, for every protocol but MQTT.
 - `App::stopper` returns a handle that stops the app from code, for a test, a Windows service
   or a route of your own, and `Config::shutdown_timeout` (5 seconds) is the time that running
   requests have to finish.
@@ -37,6 +35,16 @@ While the version is `0.0.x`, any release may contain breaking changes.
   answers `503` over that, and `WebSocket::recv` pings a silent client and returns `None` when it
   sends nothing for 60 seconds. A client that does not answer pings and is silent for longer needs
   a longer `ws_pong_wait`.
+
+## [0.0.17] - 2026-12-26
+
+### Added
+
+- `middleware::AllowedHosts` answers only requests sent to the app's own names, against DNS
+  rebinding and made-up `Host` headers, for every protocol but MQTT.
+
+### Fixed
+
 - A gRPC call that middleware refuses keeps the headers of middleware, such as
   `Access-Control-Allow-Credentials`, the whole `Vary`, `Set-Cookie` and `WWW-Authenticate`. A
   page that calls gRPC-Web with cookies could not read the refusal.

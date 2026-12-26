@@ -22,9 +22,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Two targets in each job, so that all end together. A run fails when a target is
+  # missing here. Leave a target in its part, where its corpus is.
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: 1
+            targets: path router
+          - part: 2
+            targets: file headers
+          - part: 3
+            targets: stores connection
+          - part: 4
+            targets: redirect hosts
     env:
       CARGO_TERM_COLOR: never
       SECONDS_EACH: ${{ inputs.seconds || (github.event_name == 'pull_request' && '20') || '300' }}
@@ -40,12 +54,19 @@ jobs:
       - name: cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
 
+      - name: every target has a job
+        run: |
+          diff <(cargo +nightly fuzz list | sort) \
+            <(sed -n 's/^ *targets: //p' .github/workflows/fuzz.yml | tr ' ' '\n' | sort)
+
       - name: restore and keep the corpus
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
-          key: fuzz-corpus-${{ github.run_id }}
-          restore-keys: fuzz-corpus-
+          key: fuzz-corpus-${{ matrix.part }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.part }}-
+            fuzz-corpus-
 
       - name: build
         run: cargo +nightly fuzz build
@@ -53,9 +74,11 @@ jobs:
       # The log is public, so it names what broke and never the input.
       # GOICHI_FUZZ_SECS=60 cargo test --release --lib fuzzing finds it again.
       - name: fuzz
+        env:
+          TARGETS: ${{ matrix.targets }}
         run: |
           failed=0
-          for target in $(cargo +nightly fuzz list); do
+          for target in $TARGETS; do
             mkdir -p "fuzz/corpus/$target"
             log="$RUNNER_TEMP/$target.log"
             if cargo +nightly fuzz run "$target" -- -max_total_time="$SECONDS_EACH" -max_len=4096 -timeout=10 -rss_limit_mb=4096 > "$log" 2>&1; then
