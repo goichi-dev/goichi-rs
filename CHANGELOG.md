@@ -8,7 +8,7 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
-## [0.0.17] - 2026-12-27
+## [0.0.17] - 2026-12-26
 
 ### Added
 
