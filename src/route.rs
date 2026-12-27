@@ -149,9 +149,43 @@ macro_rules! route_options {
                 I: IntoIterator<Item = S>,
                 S: Into<String>,
             {
-                let origins = crate::ws::Origins(origins.into_iter().map(Into::into).collect());
+                self.ws_setting(crate::ws::Origins(
+                    origins.into_iter().map(Into::into).collect(),
+                ))
+            }
+
+            /// The most sockets this WebSocket route keeps open at once, 10 000
+            /// by default. Over it the upgrade gets `503`. They are not part of
+            /// `Config::max_connections`, so open sockets never keep the app from
+            /// answering other requests.
+            ///
+            /// # Panics
+            ///
+            /// Panics if `n` is zero.
+            pub fn ws_max_connections(self, n: usize) -> Self {
+                assert!(n > 0, "ws_max_connections must be greater than zero");
+                self.ws_setting(crate::ws::MaxConnections(n))
+            }
+
+            /// How long the client of this WebSocket route may stay silent
+            /// before `WebSocket::recv` takes it for gone and returns `None`, 60
+            /// seconds by default. A client is pinged every half of it, and any
+            /// that is still there answers by itself, browsers included.
+            ///
+            /// # Panics
+            ///
+            /// Panics if `wait` is shorter than two milliseconds.
+            pub fn ws_pong_wait(self, wait: std::time::Duration) -> Self {
+                assert!(
+                    wait >= std::time::Duration::from_millis(2),
+                    "ws_pong_wait must be at least two milliseconds"
+                );
+                self.ws_setting(crate::ws::PongWait(wait))
+            }
+
+            fn ws_setting<T: Clone + Send + Sync + 'static>(self, setting: T) -> Self {
                 self.wrap(move |mut c: crate::Context, next: crate::Next| {
-                    c.set(origins.clone());
+                    c.set(setting.clone());
                     let answer = next.run(c);
                     async move { Ok(answer.await) }
                 })
