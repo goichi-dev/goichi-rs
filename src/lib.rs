@@ -55,6 +55,7 @@ mod route;
 mod router;
 pub mod session;
 pub mod sse;
+mod stop;
 pub mod tls;
 pub mod upload;
 pub mod ws;
@@ -72,6 +73,7 @@ pub use hyper::{Method, StatusCode};
 pub use rmcp;
 pub use route::{Route, RouteInfo};
 pub use schemars;
+pub use stop::Stopper;
 
 /// An HTTP response.
 pub type Response = hyper::Response<Body>;

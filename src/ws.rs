@@ -6,6 +6,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::{SinkExt, StreamExt};
 use hyper::StatusCode;
@@ -21,9 +22,11 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 pub use tokio_tungstenite::tungstenite::Message;
 pub use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::chain::BoxHandler;
 use crate::context::{empty, json_error};
+use crate::stop::Stopping;
 use crate::{BoxFuture, Context, Error, Response, Result};
 
 const MAX_MESSAGE: usize = 16 << 20;
@@ -35,16 +38,43 @@ pub(crate) struct Origins(pub(crate) Arc<[String]>);
 /// An open WebSocket connection.
 pub struct WebSocket {
     inner: WebSocketStream<TokioIo<Upgraded>>,
+    stopping: Stopping,
+    heard: Arc<AtomicBool>,
 }
 
 impl WebSocket {
     /// Waits for the next message. Returns `None` once the connection is
     /// closed. Pings are answered automatically.
+    ///
+    /// When the app stops, the client gets a close frame with code 1001 and
+    /// this returns `None`. The handler may then finish what it does within
+    /// `Config::shutdown_timeout`; one that does not call `recv` is dropped a
+    /// second after the stop, or after half of a shorter `shutdown_timeout`.
     pub async fn recv(&mut self) -> Option<Result<Message>> {
-        self.inner
-            .next()
-            .await
-            .map(|m| m.map_err(|e| Error::bad_request(e.to_string())))
+        tokio::select! {
+            biased;
+            _ = &mut self.stopping => {}
+            message = self.inner.next() => {
+                return message.map(|m| m.map_err(|e| Error::bad_request(e.to_string())));
+            }
+        }
+        if !self.heard.swap(true, Ordering::SeqCst) {
+            let goodbye = self.stopping.goodbye();
+            let _ = tokio::time::timeout(goodbye, self.leave()).await;
+        }
+        None
+    }
+
+    /// Tells the client that the app stops, and reads until it has closed its
+    /// side: a socket closed with unread data in it takes the frame along.
+    async fn leave(&mut self) {
+        let frame = CloseFrame {
+            code: CloseCode::Away,
+            reason: "".into(),
+        };
+        if self.inner.close(Some(frame)).await.is_ok() {
+            while let Some(Ok(_)) = self.inner.next().await {}
+        }
     }
 
     /// Sends a message; text and bytes convert into `Message`.
@@ -93,7 +123,17 @@ where
                     Some(config),
                 )
                 .await;
-                handler(c, WebSocket { inner }).await;
+                let open = c.conn().clone();
+                let heard = Arc::<AtomicBool>::default();
+                let socket = WebSocket {
+                    inner,
+                    stopping: Stopping::new(open.stop.clone()),
+                    heard: heard.clone(),
+                };
+                tokio::select! {
+                    _ = handler(c, socket) => {}
+                    _ = open.stop.dismissed(&heard) => {}
+                }
             });
 
             let mut res = empty(StatusCode::SWITCHING_PROTOCOLS);

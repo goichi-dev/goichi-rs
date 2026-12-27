@@ -50,7 +50,7 @@ impl TcpProxy {
         }
     }
 
-    /// Binds `addr` and proxies connections until Ctrl-C. A Go-style
+    /// Binds `addr` and proxies connections until Ctrl-C or SIGTERM. A Go-style
     /// `":5432"` listens on every interface.
     pub async fn listen(self, addr: &str) -> io::Result<()> {
         let addr = match addr.strip_prefix(':') {
@@ -60,11 +60,12 @@ impl TcpProxy {
         self.serve(TcpListener::bind(addr).await?).await
     }
 
-    /// Proxies connections from an already bound listener until Ctrl-C.
+    /// Proxies connections from an already bound listener until Ctrl-C or
+    /// SIGTERM. Open connections are not waited for.
     pub async fn serve(self, listener: TcpListener) -> io::Result<()> {
+        let stopped = crate::stop::signals()?;
+        tokio::pin!(stopped);
         self.start_health_checks();
-        let shutdown = tokio::signal::ctrl_c();
-        tokio::pin!(shutdown);
         loop {
             let (client, peer) = tokio::select! {
                 accepted = listener.accept() => match accepted {
@@ -75,7 +76,7 @@ impl TcpProxy {
                         continue;
                     }
                 },
-                _ = &mut shutdown => return Ok(()),
+                _ = &mut stopped => return Ok(()),
             };
             let proxy = self.clone();
             tokio::spawn(async move {

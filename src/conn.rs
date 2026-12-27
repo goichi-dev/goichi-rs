@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -10,9 +11,11 @@ use bytes::Bytes;
 use futures_util::task::AtomicWaker;
 use http_body::{Frame, SizeHint};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, Sleep};
 
-use crate::{Body, BoxError};
+use crate::stop::{Stop, Stopping};
+use crate::{Body, BoxError, BoxFuture};
 
 const UNSET: u64 = u64::MAX;
 
@@ -23,23 +26,35 @@ pub(crate) struct Limits {
     pub(crate) idle: Duration,
 }
 
+/// What a connection, its requests and its sockets share. The app does not
+/// stop, within its limit, while one of them holds it.
 pub(crate) struct ConnState {
+    pub(crate) stop: Stop,
+    _open: Option<mpsc::Sender<Infallible>>,
     base: Instant,
     limits: Limits,
     active: AtomicUsize,
     upgraded: AtomicBool,
+    write_stalled: AtomicBool,
     idle_since: AtomicU64,
     first_byte: AtomicU64,
     reader: AtomicWaker,
 }
 
 impl ConnState {
-    pub(crate) fn new(limits: Limits) -> Arc<Self> {
+    pub(crate) fn new(
+        limits: Limits,
+        stop: Stop,
+        open: Option<mpsc::Sender<Infallible>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            stop,
+            _open: open,
             base: Instant::now(),
             limits,
             active: AtomicUsize::new(0),
             upgraded: AtomicBool::new(false),
+            write_stalled: AtomicBool::new(false),
             idle_since: AtomicU64::new(0),
             first_byte: AtomicU64::new(0),
             reader: AtomicWaker::new(),
@@ -77,6 +92,17 @@ impl ConnState {
         })
     }
 
+    /// Whether a request is running or its answer still has to go out.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.quiet_since().is_none() || self.write_stalled.load(Ordering::SeqCst)
+    }
+
+    /// Since when no request has been running, or `None` while one is.
+    fn quiet_since(&self) -> Option<Instant> {
+        (self.active.load(Ordering::SeqCst) == 0)
+            .then(|| self.at(self.idle_since.load(Ordering::SeqCst)))
+    }
+
     fn bytes_arrived(&self) {
         if self.active.load(Ordering::SeqCst) == 0 && !self.upgraded.load(Ordering::SeqCst) {
             let _ = self.first_byte.compare_exchange(
@@ -105,11 +131,16 @@ impl Drop for Active {
 pub(crate) struct ActiveBody {
     inner: Body,
     _active: Active,
+    dismissed: Option<BoxFuture<()>>,
 }
 
 impl ActiveBody {
-    pub(crate) fn new(inner: Body, active: Active) -> Self {
+    /// `endless` is a stream that has no end of its own, and gets one soon
+    /// after the app stops.
+    pub(crate) fn new(inner: Body, active: Active, endless: bool) -> Self {
+        let stop = &active.0.stop;
         Self {
+            dismissed: endless.then(|| Box::pin(stop.clone().said_goodbye()) as _),
             inner,
             _active: active,
         }
@@ -124,6 +155,11 @@ impl http_body::Body for ActiveBody {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        if let Some(dismissed) = &mut self.dismissed
+            && dismissed.as_mut().poll(cx).is_ready()
+        {
+            return Poll::Ready(None);
+        }
         Pin::new(&mut self.inner).poll_frame(cx)
     }
 
@@ -142,6 +178,8 @@ pub(crate) struct Guarded<I> {
     read_sleep: Pin<Box<Sleep>>,
     write_sleep: Pin<Box<Sleep>>,
     write_stalled: bool,
+    stopping: Option<Stopping>,
+    stopped: Option<Instant>,
 }
 
 impl<I> Guarded<I> {
@@ -153,12 +191,50 @@ impl<I> Guarded<I> {
             read_sleep: Box::pin(tokio::time::sleep_until(far)),
             write_sleep: Box::pin(tokio::time::sleep_until(far)),
             write_stalled: false,
+            stopping: None,
+            stopped: None,
+        }
+    }
+
+    /// Whether the app stops. `serve_connection` wakes the reader then; a
+    /// socket that was upgraded is read elsewhere and listens for itself.
+    fn stopping(&mut self, cx: &mut Context<'_>) -> bool {
+        let state = &self.state;
+        if !state.upgraded.load(Ordering::SeqCst) {
+            return state.stop.begun();
+        }
+        let stopping = self
+            .stopping
+            .get_or_insert_with(|| Stopping::new(state.stop.clone()));
+        Pin::new(stopping).poll(cx).is_ready()
+    }
+
+    /// When a read that gets nothing gives up: soon after the app stops, if no
+    /// request is running.
+    fn read_deadline(&mut self, cx: &mut Context<'_>) -> Option<Instant> {
+        let deadline = self.state.read_deadline();
+        if !self.stopping(cx) || self.write_stalled {
+            return deadline;
+        }
+        let stopped = *self.stopped.get_or_insert_with(Instant::now);
+        let Some(quiet) = self.state.quiet_since() else {
+            return deadline;
+        };
+        let goodbye = quiet.max(stopped) + self.state.stop.goodbye();
+        Some(deadline.map_or(goodbye, |d| d.min(goodbye)))
+    }
+
+    fn write_done(&mut self) {
+        if self.write_stalled {
+            self.write_stalled = false;
+            self.state.write_stalled.store(false, Ordering::SeqCst);
         }
     }
 
     fn write_pending(&mut self, cx: &mut Context<'_>) -> Poll<io::Error> {
         if !self.write_stalled {
             self.write_stalled = true;
+            self.state.write_stalled.store(true, Ordering::SeqCst);
             let deadline = Instant::now() + self.state.limits.write;
             self.write_sleep.as_mut().reset(deadline);
         }
@@ -190,7 +266,7 @@ impl<I: AsyncRead + Unpin> AsyncRead for Guarded<I> {
             Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
             Poll::Pending => {
                 this.state.reader.register(cx.waker());
-                let Some(deadline) = this.state.read_deadline() else {
+                let Some(deadline) = this.read_deadline(cx) else {
                     return Poll::Pending;
                 };
                 if this.read_sleep.deadline() != deadline {
@@ -217,7 +293,7 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Guarded<I> {
         match Pin::new(&mut self.io).poll_write(cx, data) {
             Poll::Pending => self.write_pending(cx).map(Err),
             ready => {
-                self.write_stalled = false;
+                self.write_done();
                 ready
             }
         }
@@ -231,7 +307,7 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Guarded<I> {
         match Pin::new(&mut self.io).poll_write_vectored(cx, bufs) {
             Poll::Pending => self.write_pending(cx).map(Err),
             ready => {
-                self.write_stalled = false;
+                self.write_done();
                 ready
             }
         }
@@ -245,7 +321,7 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Guarded<I> {
         match Pin::new(&mut self.io).poll_flush(cx) {
             Poll::Pending => self.write_pending(cx).map(Err),
             ready => {
-                self.write_stalled = false;
+                self.write_done();
                 ready
             }
         }
@@ -255,7 +331,7 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Guarded<I> {
         match Pin::new(&mut self.io).poll_shutdown(cx) {
             Poll::Pending => self.write_pending(cx).map(Err),
             ready => {
-                self.write_stalled = false;
+                self.write_done();
                 ready
             }
         }

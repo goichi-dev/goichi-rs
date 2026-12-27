@@ -2,6 +2,11 @@ use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::conn::ConnState;
+use crate::middleware::{Private, PrivateSeen};
+use crate::router::Params;
+use crate::upload::{Form, FormFile, UploadRules};
+use crate::{Body, Error, Response, Result, RouteInfo};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Limited};
 use hyper::body::Incoming;
@@ -10,12 +15,6 @@ use hyper::http::request::Parts;
 use hyper::{HeaderMap, Method, Request, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::sync::watch;
-
-use crate::middleware::{Private, PrivateSeen};
-use crate::router::Params;
-use crate::upload::{Form, FormFile, UploadRules};
-use crate::{Body, Error, Response, Result, RouteInfo};
 
 const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
@@ -36,7 +35,7 @@ pub struct Context {
     route: Option<Arc<RouteInfo>>,
     body_limit: usize,
     read_timeout: Duration,
-    shutdown: watch::Receiver<bool>,
+    conn: Arc<ConnState>,
 }
 
 impl Context {
@@ -46,7 +45,7 @@ impl Context {
         route: Option<Arc<RouteInfo>>,
         body_limit: usize,
         read_timeout: Duration,
-        shutdown: watch::Receiver<bool>,
+        conn: Arc<ConnState>,
     ) -> Self {
         let (parts, body) = req.into_parts();
         Self {
@@ -58,12 +57,12 @@ impl Context {
             route,
             body_limit,
             read_timeout,
-            shutdown,
+            conn,
         }
     }
 
-    pub(crate) fn shutdown(&self) -> watch::Receiver<bool> {
-        self.shutdown.clone()
+    pub(crate) fn conn(&self) -> &Arc<ConnState> {
+        &self.conn
     }
 
     /// A query-string parameter, decoded. When the name repeats, the first

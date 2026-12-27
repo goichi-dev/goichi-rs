@@ -16,7 +16,7 @@ use hyper::{Method, Request, StatusCode, Version};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use tokio::net::TcpListener;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, mpsc};
 
 use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, compose};
 use crate::conn::{ActiveBody, ConnState, Guarded, Limits};
@@ -24,10 +24,12 @@ use crate::context::{json_error, with_body};
 use crate::docs::Docs;
 use crate::route::{GroupEntry, Route, RouteEntry, RouteInfo};
 use crate::router::{Params, Router};
+use crate::stop::{self, Stop, Stopper, Stopping};
 use crate::tls::TlsInfo;
 use crate::{BoxFuture, Context, Middleware, Response, Result};
 
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+const CUT_WAIT: Duration = Duration::from_secs(1);
 
 const SECURITY_HEADERS: [(&str, &str); 4] = [
     ("x-content-type-options", "nosniff"),
@@ -74,6 +76,11 @@ pub struct Config {
     /// closes; new clients wait in the operating system's backlog. The
     /// default is 10 000.
     pub max_connections: usize,
+    /// How long the requests that are running may go on once the app was
+    /// asked to stop. What still runs then is cut and `App::listen` returns
+    /// an error. The default is 5 seconds, as goichi's `Listen`; zero cuts
+    /// at once.
+    pub shutdown_timeout: Duration,
 }
 
 impl Default for Config {
@@ -85,6 +92,7 @@ impl Default for Config {
             write_timeout: Duration::from_secs(60),
             idle_timeout: Duration::from_secs(120),
             max_connections: 10_000,
+            shutdown_timeout: Duration::from_secs(5),
         }
     }
 }
@@ -101,6 +109,8 @@ pub struct App {
     body_limit: usize,
     limits: Limits,
     max_connections: usize,
+    shutdown_timeout: Duration,
+    stop: Stop,
     pub(crate) tester: Option<Arc<Server>>,
 }
 
@@ -410,6 +420,8 @@ impl App {
                 idle: config.idle_timeout,
             },
             max_connections: config.max_connections,
+            shutdown_timeout: config.shutdown_timeout,
+            stop: Stop::new(config.shutdown_timeout),
             router: Router::new(config.routing.strict_slash, config.routing.case_sensitive),
             routes: Vec::new(),
             groups: Vec::new(),
@@ -486,14 +498,27 @@ impl App {
         id
     }
 
-    /// Binds `addr` and serves until Ctrl-C. A Go-style `":3000"` listens on
-    /// every interface.
+    /// A handle that stops this app from code. Take it before `listen`,
+    /// which takes the app.
+    pub fn stopper(&self) -> Stopper {
+        Stopper(self.stop.clone())
+    }
+
+    /// Binds `addr` and serves until the app is asked to stop: by Ctrl-C, by
+    /// SIGTERM (what systemd and containers send) or by a `Stopper`. A
+    /// Go-style `":3000"` listens on every interface.
+    ///
+    /// New connections are refused from then on, and the requests that are
+    /// running have `Config::shutdown_timeout` to finish. This returns once
+    /// they have, so what the app closes itself, such as a database pool,
+    /// goes after it. It fails with `TimedOut` when some had to be cut.
     pub async fn listen(self, addr: &str) -> io::Result<()> {
         self.serve(TcpListener::bind(listen_addr(addr)).await?)
             .await
     }
 
-    /// Serves on an already bound listener until Ctrl-C.
+    /// Serves on an already bound listener until the app is asked to stop;
+    /// see `listen`.
     ///
     /// The tokio runtime must have its timers enabled, as `#[tokio::main]`
     /// does (`enable_all` or `enable_time` on a hand-built runtime): the
@@ -503,9 +528,8 @@ impl App {
         self.run(listener, None).await
     }
 
-    /// Binds `addr` and serves HTTPS until Ctrl-C, with HTTP/2 and
-    /// HTTP/1.1 chosen through ALPN. A Go-style `":443"` listens on every
-    /// interface. Requests see `Context::is_https` as `true` and
+    /// Like `listen`, over HTTPS, with HTTP/2 and HTTP/1.1 chosen through
+    /// ALPN. Requests see `Context::is_https` as `true` and
     /// `Context::tls` as `Some`, and cookies get `Secure`.
     ///
     /// Each connection must finish its handshake within the config's
@@ -518,8 +542,7 @@ impl App {
             .await
     }
 
-    /// Serves HTTPS on an already bound listener until Ctrl-C; see
-    /// `listen_tls`.
+    /// Serves HTTPS on an already bound listener; see `listen_tls`.
     #[cfg(feature = "tls")]
     pub async fn serve_tls(
         self,
@@ -559,26 +582,38 @@ impl App {
     #[cfg_attr(not(feature = "mqtt"), allow(unused_mut))]
     async fn run(mut self, listener: TcpListener, tls: Option<Acceptor>) -> io::Result<()> {
         require_timers().await?;
+        let signals = stop::signals()?;
+        if self.stop.begun() {
+            return Ok(());
+        }
         #[cfg(feature = "mqtt")]
         for broker in std::mem::take(&mut self.mqtt) {
             broker.start()?;
         }
         let slots = Arc::new(Semaphore::new(self.max_connections));
+        let limit = self.shutdown_timeout;
         let server = Arc::new(Server::build(self));
-        let shutdown = tokio::signal::ctrl_c();
-        tokio::pin!(shutdown);
+        let (open, mut closed) = mpsc::channel(1);
+        let stop = server.stop.clone();
+        let stopped = async {
+            tokio::select! {
+                _ = signals => stop.begin(),
+                _ = stop.wait() => {}
+            }
+        };
+        tokio::pin!(stopped);
         loop {
             let slot = tokio::select! {
+                biased;
+                _ = &mut stopped => break,
                 slot = slots.clone().acquire_owned() => match slot {
                     Ok(slot) => slot,
-                    Err(_) => return Ok(()),
+                    Err(_) => break,
                 },
-                _ = &mut shutdown => {
-                    server.shutdown.send_replace(true);
-                    return Ok(());
-                }
             };
             let (stream, peer) = tokio::select! {
+                biased;
+                _ = &mut stopped => break,
                 accepted = listener.accept() => match accepted {
                     Ok(accepted) => accepted,
                     Err(err) => {
@@ -587,17 +622,14 @@ impl App {
                         continue;
                     }
                 },
-                _ = &mut shutdown => {
-                    server.shutdown.send_replace(true);
-                    return Ok(());
-                }
             };
             let _ = stream.set_nodelay(true);
+            let open = Some(open.clone());
             match &tls {
                 None => {
                     let server = server.clone();
                     tokio::spawn(async move {
-                        serve_connection(server, stream, peer, None).await;
+                        serve_connection(server, stream, peer, None, open).await;
                         drop(slot);
                     });
                 }
@@ -606,8 +638,14 @@ impl App {
                     let acceptor = acceptor.clone();
                     let server = server.clone();
                     tokio::spawn(async move {
-                        if let Some((stream, info)) = acceptor.accept(stream, peer).await {
-                            serve_connection(server, stream, peer, Some(Arc::new(info))).await;
+                        let accepted = tokio::select! {
+                            biased;
+                            accepted = acceptor.accept(stream, peer) => accepted,
+                            _ = server.stop.wait() => None,
+                        };
+                        if let Some((stream, info)) = accepted {
+                            let tls = Some(Arc::new(info));
+                            serve_connection(server, stream, peer, tls, open).await;
                         }
                         drop(slot);
                     });
@@ -616,6 +654,19 @@ impl App {
                 Some(never) => match *never {},
             }
         }
+        drop(listener);
+        drop(open);
+        if tokio::time::timeout(limit, closed.recv()).await.is_err() {
+            stop.end();
+            let _ = tokio::time::timeout(CUT_WAIT, closed.recv()).await;
+        }
+        if stop.was_cut() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("goichi: cut requests that still ran {limit:?} after the stop"),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -641,18 +692,28 @@ async fn require_timers() -> io::Result<()> {
     }
 }
 
+fn is_event_stream(res: &Response) -> bool {
+    res.headers()
+        .get(CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"))
+}
+
 pub(crate) async fn serve_connection<I>(
     server: Arc<Server>,
     io: I,
     peer: std::net::SocketAddr,
     tls: Option<Arc<TlsInfo>>,
+    open: Option<mpsc::Sender<Infallible>>,
 ) where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let state = ConnState::new(server.limits);
+    let stop = server.stop.clone();
+    let state = ConnState::new(server.limits, stop.clone(), open);
+    let conn_state = state.clone();
     let io = Guarded::new(io, state.clone());
     let service = service_fn(move |mut req: Request<Incoming>| {
         let active = state.begin();
+        let get = req.method() == Method::GET;
         req.extensions_mut().insert(RemoteAddr(peer));
         if let Some(tls) = &tls {
             req.extensions_mut().insert(tls.clone());
@@ -660,16 +721,28 @@ pub(crate) async fn serve_connection<I>(
         let server = server.clone();
         let state = state.clone();
         async move {
-            let res = server.handle(req).await;
+            let res = server.handle(req, state.clone()).await;
             if res.status() == StatusCode::SWITCHING_PROTOCOLS {
                 state.upgrade();
             }
-            Ok::<_, Infallible>(res.map(|body| ActiveBody::new(body, active)))
+            let events = get && is_event_stream(&res);
+            Ok::<_, Infallible>(res.map(|body| ActiveBody::new(body, active, events)))
         }
     });
-    let _ = auto::Builder::new(TokioExecutor::new())
-        .serve_connection_with_upgrades(TokioIo::new(io), service)
-        .await;
+    let builder = auto::Builder::new(TokioExecutor::new());
+    let conn = builder.serve_connection_with_upgrades(TokioIo::new(io), service);
+    tokio::pin!(conn);
+    tokio::select! {
+        biased;
+        _ = conn.as_mut() => return,
+        _ = Stopping::new(stop.clone()) => {}
+    }
+    conn.as_mut().graceful_shutdown();
+    tokio::select! {
+        biased;
+        _ = conn => {}
+        _ = stop.time_up(|| conn_state.is_busy()) => {}
+    }
 }
 
 impl Group<'_> {
@@ -723,8 +796,7 @@ pub(crate) struct Server {
     routes: Vec<CompiledRoute>,
     middleware: Arc<[BoxMiddleware]>,
     body_limit: usize,
-    shutdown: watch::Sender<bool>,
-    shutdown_rx: watch::Receiver<bool>,
+    stop: Stop,
 }
 
 impl Server {
@@ -772,19 +844,17 @@ impl Server {
                 }
             })
             .collect();
-        let (shutdown, shutdown_rx) = watch::channel(false);
         Self {
             limits: app.limits,
             router: app.router,
             routes,
             middleware: app.middleware.into(),
             body_limit: app.body_limit,
-            shutdown,
-            shutdown_rx,
+            stop: app.stop,
         }
     }
 
-    async fn handle(&self, req: Request<Incoming>) -> Response {
+    async fn handle(&self, req: Request<Incoming>, conn: Arc<ConnState>) -> Response {
         let mut req = req;
         if let Some(uri) = crate::path::normalize(req.uri()) {
             *req.uri_mut() = uri;
@@ -800,14 +870,7 @@ impl Server {
             .and_then(|tls| tls.hsts.clone());
         let bodyless = req.method() == Method::HEAD && req.version() == Version::HTTP_2;
         let (endpoint, params, route) = self.resolve(&req);
-        let ctx = Context::new(
-            req,
-            params,
-            route,
-            self.body_limit,
-            self.limits.read,
-            self.shutdown_rx.clone(),
-        );
+        let ctx = Context::new(req, params, route, self.body_limit, self.limits.read, conn);
         let mut res = if one_host {
             Next::new(self.middleware.clone(), endpoint).run(ctx).await
         } else {
