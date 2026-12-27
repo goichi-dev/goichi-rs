@@ -1,6 +1,7 @@
 //! How a running app stops: on a signal, or from code through a `Stopper`.
 
 use std::future::Future;
+#[cfg(not(target_family = "wasm"))]
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;

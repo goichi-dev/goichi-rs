@@ -5,11 +5,12 @@ use std::time::Duration;
 use crate::conn::ConnState;
 use crate::middleware::{Private, PrivateSeen};
 use crate::router::Params;
-use crate::upload::{Form, FormFile, UploadRules};
+#[cfg(not(target_family = "wasm"))]
+use crate::upload::UploadRules;
+use crate::upload::{Form, FormFile};
 use crate::{Body, Error, Response, Result, RouteInfo};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Limited};
-use hyper::body::Incoming;
 use hyper::header::{CONTENT_TYPE, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::{HeaderMap, Method, Request, StatusCode};
@@ -21,14 +22,14 @@ const TEXT: &str = "text/plain; charset=utf-8";
 
 #[cfg(feature = "proxy")]
 pub(crate) enum RequestBody {
-    Incoming(Incoming),
+    Incoming(crate::Inbound),
     Read(Bytes),
 }
 
 /// The request a handler receives, plus helpers to build its response.
 pub struct Context {
     parts: Parts,
-    body: Option<Incoming>,
+    body: Option<crate::Inbound>,
     read: Option<Bytes>,
     form: Option<Arc<Form>>,
     params: Params,
@@ -40,7 +41,7 @@ pub struct Context {
 
 impl Context {
     pub(crate) fn new(
-        req: Request<Incoming>,
+        req: Request<crate::Inbound>,
         params: Params,
         route: Option<Arc<RouteInfo>>,
         body_limit: usize,
@@ -79,7 +80,7 @@ impl Context {
     /// Fails when the body has already been read, also by middleware such as
     /// `Webhook`, `Idempotency` or `Cache` (for methods other than `GET` and
     /// `HEAD`).
-    pub fn into_request(self) -> Result<Request<Incoming>> {
+    pub fn into_request(self) -> Result<Request<crate::Inbound>> {
         let body = self
             .body
             .ok_or_else(|| Error::internal("request body already read"))?;
@@ -193,7 +194,7 @@ impl Context {
             .body
             .take()
             .ok_or_else(|| Error::internal("request body already read"))?;
-        let read = tokio::time::timeout(
+        let read = crate::rt::timeout(
             self.read_timeout,
             Limited::new(body, self.body_limit).collect(),
         );
@@ -261,6 +262,7 @@ impl Context {
     /// A file over `rules.max_size` fails with `413` `upload too large`, a
     /// type not in `rules.types` with `415` `upload type not allowed`;
     /// nothing is left in `dir` on any error.
+    #[cfg(not(target_family = "wasm"))]
     pub async fn save_upload(
         &self,
         file: &FormFile,

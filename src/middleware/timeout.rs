@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use hyper::StatusCode;
+#[cfg(not(target_family = "wasm"))]
 use tokio::task::JoinHandle;
 
 use crate::context::json_error;
@@ -49,8 +50,10 @@ impl Timeout {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct AbortOnDrop(JoinHandle<Response>);
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
@@ -60,6 +63,14 @@ impl Drop for AbortOnDrop {
 impl Middleware for Timeout {
     fn call(&self, c: Context, next: Next) -> BoxFuture<Result<Response>> {
         let limit = self.limit;
+        #[cfg(target_family = "wasm")]
+        return Box::pin(async move {
+            Ok(match crate::rt::timeout(limit, next.run(c)).await {
+                Ok(res) => res,
+                Err(()) => json_error(StatusCode::SERVICE_UNAVAILABLE, "request timeout"),
+            })
+        });
+        #[cfg(not(target_family = "wasm"))]
         Box::pin(async move {
             let mut task = AbortOnDrop(tokio::spawn(next.run(c)));
             Ok(match tokio::time::timeout(limit, &mut task.0).await {

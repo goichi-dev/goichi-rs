@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::FutureExt;
 use hyper::StatusCode;
@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::context::json_error;
 use crate::forwarded::{Cidr, canonical, client_ip};
+use crate::rt::Instant;
 use crate::{BoxError, BoxFuture, Context, Middleware, Next, Response, Result};
 
 const SHARDS: usize = 16;
@@ -413,7 +414,7 @@ impl Inner {
             std::panic::catch_unwind(AssertUnwindSafe(|| shared.store.add(full, self.window)));
         let err = match call {
             Ok(future) => {
-                match tokio::time::timeout(shared.timeout, AssertUnwindSafe(future).catch_unwind())
+                match crate::rt::timeout(shared.timeout, AssertUnwindSafe(future).catch_unwind())
                     .await
                 {
                     Ok(Ok(Ok((count, left)))) if count > 0 => {

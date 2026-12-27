@@ -23,11 +23,13 @@
 //! ```
 
 mod app;
+#[cfg(not(target_family = "wasm"))]
 mod apptest;
 #[cfg(feature = "autotls")]
 pub mod autotls;
 mod body;
 mod chain;
+#[cfg_attr(target_family = "wasm", path = "conn_worker.rs")]
 mod conn;
 mod context;
 mod cookie;
@@ -49,19 +51,25 @@ pub mod mqtt;
 mod path;
 #[cfg(feature = "proxy")]
 pub mod proxy;
+#[cfg(not(target_family = "wasm"))]
 pub mod pubsub;
 mod redirect;
 mod route;
 mod router;
+mod rt;
 pub mod session;
+#[cfg(not(target_family = "wasm"))]
 pub mod sse;
 mod stop;
 pub mod tls;
 pub mod upload;
+#[cfg(target_family = "wasm")]
+pub mod workers;
+#[cfg(not(target_family = "wasm"))]
 pub mod ws;
 
 pub use app::{App, Config, Group, RoutingConfig};
-pub use body::{Body, BoxError};
+pub use body::{Body, BoxError, Inbound};
 pub use chain::{BoxFuture, Middleware, Next};
 pub use context::{Context, Reply};
 pub use cookie::{Cookie, SameSite};

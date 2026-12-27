@@ -144,6 +144,7 @@ macro_rules! route_options {
             /// list your origin when a proxy in front changes `Host`. Clients
             /// that send no `Origin`, as those outside a browser, are not
             /// affected, nor are routes that are not a WebSocket.
+            #[cfg(not(target_family = "wasm"))]
             pub fn ws_origins<I, S>(self, origins: I) -> Self
             where
                 I: IntoIterator<Item = S>,
@@ -162,6 +163,7 @@ macro_rules! route_options {
             /// # Panics
             ///
             /// Panics if `n` is zero.
+            #[cfg(not(target_family = "wasm"))]
             pub fn ws_max_connections(self, n: usize) -> Self {
                 assert!(n > 0, "ws_max_connections must be greater than zero");
                 self.ws_setting(crate::ws::MaxConnections(n))
@@ -175,6 +177,7 @@ macro_rules! route_options {
             /// # Panics
             ///
             /// Panics if `wait` is shorter than two milliseconds.
+            #[cfg(not(target_family = "wasm"))]
             pub fn ws_pong_wait(self, wait: std::time::Duration) -> Self {
                 assert!(
                     wait >= std::time::Duration::from_millis(2),
@@ -183,6 +186,7 @@ macro_rules! route_options {
                 self.ws_setting(crate::ws::PongWait(wait))
             }
 
+            #[cfg(not(target_family = "wasm"))]
             fn ws_setting<T: Clone + Send + Sync + 'static>(self, setting: T) -> Self {
                 self.wrap(move |mut c: crate::Context, next: crate::Next| {
                     c.set(setting.clone());

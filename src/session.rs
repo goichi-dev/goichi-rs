@@ -30,7 +30,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -40,6 +40,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::cookie::set_cookie;
+use crate::rt::{Instant, SystemTime, UNIX_EPOCH};
 use crate::{
     BoxError, BoxFuture, Context, Cookie, Error, Middleware, Next, Response, Result, SameSite,
 };

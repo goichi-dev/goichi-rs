@@ -4,6 +4,7 @@
 
 mod allowed_hosts;
 pub(crate) mod cache;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod compress;
 mod cors;
 pub(crate) mod idempotency;
@@ -18,6 +19,7 @@ mod webhook;
 pub use allowed_hosts::AllowedHosts;
 pub(crate) use cache::PrivateSeen;
 pub use cache::{Cache, CacheStore, Private};
+#[cfg(not(target_family = "wasm"))]
 pub use compress::Compress;
 pub use cors::Cors;
 pub use idempotency::{Idempotency, IdempotencyStore, Reserved};
@@ -44,7 +46,7 @@ pub(crate) async fn call_store<T>(
     let Ok(future) = std::panic::catch_unwind(AssertUnwindSafe(call)) else {
         return Err("store panicked".into());
     };
-    match tokio::time::timeout(timeout, AssertUnwindSafe(future).catch_unwind()).await {
+    match crate::rt::timeout(timeout, AssertUnwindSafe(future).catch_unwind()).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("store panicked".into()),
         Err(_) => Err("timed out".into()),

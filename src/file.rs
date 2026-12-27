@@ -1,16 +1,24 @@
+#[cfg(not(target_family = "wasm"))]
 use std::io::SeekFrom;
+#[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
+#[cfg(not(target_family = "wasm"))]
+use std::time::{Duration, UNIX_EPOCH};
 
 use bytes::Bytes;
+#[cfg(not(target_family = "wasm"))]
 use http_body::Frame;
+#[cfg(not(target_family = "wasm"))]
 use http_body_util::StreamBody;
 use hyper::StatusCode;
 use hyper::header::{
     ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HeaderValue,
     IF_MODIFIED_SINCE, IF_RANGE, LAST_MODIFIED, RANGE,
 };
+#[cfg(not(target_family = "wasm"))]
 use tokio::fs::File;
+#[cfg(not(target_family = "wasm"))]
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::context::empty;
@@ -21,6 +29,7 @@ const CHUNK: u64 = 64 * 1024;
 const UPPER_HEX: &[u8; 16] = b"0123456789ABCDEF";
 
 enum Source {
+    #[cfg(not(target_family = "wasm"))]
     File(File),
     Memory(Bytes),
 }
@@ -54,6 +63,7 @@ impl Context {
     /// instead: served inline, an uploaded HTML or SVG file runs as a page of
     /// your site. Conditional (`If-Modified-Since`) and single-range
     /// (`Range: bytes=`, with `If-Range` by date) requests are answered.
+    #[cfg(not(target_family = "wasm"))]
     pub async fn send_file(&self, root: impl AsRef<Path>, name: &str) -> Result<Response> {
         self.send_root(root.as_ref(), name, None).await
     }
@@ -64,6 +74,7 @@ impl Context {
     /// sent in an ASCII form and an RFC 5987 UTF-8 form, and only its last
     /// path element is used. An empty `filename` uses the last element of
     /// `name`.
+    #[cfg(not(target_family = "wasm"))]
     pub async fn download(
         &self,
         root: impl AsRef<Path>,
@@ -98,6 +109,7 @@ impl Context {
         self.send_memory(files, name, Some(disposition)).await
     }
 
+    #[cfg(not(target_family = "wasm"))]
     async fn send_root(
         &self,
         root: &Path,
@@ -200,6 +212,7 @@ impl Context {
                 Source::Memory(data) => {
                     Body::from(data.slice(start as usize..(start + len) as usize))
                 }
+                #[cfg(not(target_family = "wasm"))]
                 Source::File(mut file) => {
                     if start > 0 {
                         file.seek(SeekFrom::Start(start)).await?;
@@ -283,6 +296,7 @@ fn is_reserved(segment: &str) -> bool {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn open_inside(root: &Path, segments: &[&str]) -> Option<(File, u64, Option<SystemTime>)> {
     let mut path = PathBuf::from(root);
     for segment in segments {
@@ -312,6 +326,7 @@ async fn open_inside(root: &Path, segments: &[&str]) -> Option<(File, u64, Optio
     Some((file, meta.len(), meta.modified().ok()))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn file_body(file: File, len: u64) -> Body {
     let stream = futures_util::stream::try_unfold((file, len), |(mut file, left)| async move {
         if left == 0 {
@@ -334,6 +349,7 @@ fn file_body(file: File, len: u64) -> Body {
     Body::file(StreamBody::new(stream))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn truncate(time: SystemTime) -> Option<SystemTime> {
     let secs = time.duration_since(UNIX_EPOCH).ok()?.as_secs();
     (secs > 0).then(|| UNIX_EPOCH + Duration::from_secs(secs))

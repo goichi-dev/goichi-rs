@@ -1,7 +1,8 @@
 use std::io::IsTerminal;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::middleware::RequestIdValue;
+use crate::rt::Instant;
 use crate::{BoxFuture, Context, Middleware, Next, Response, Result};
 
 /// Logs one line per request to standard error: method, path, status and

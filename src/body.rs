@@ -6,6 +6,13 @@ use http_body::{Frame, SizeHint};
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
 
+/// The body of a request that came in.
+#[cfg(not(target_family = "wasm"))]
+pub type Inbound = hyper::body::Incoming;
+/// The body of a request that came in.
+#[cfg(target_family = "wasm")]
+pub type Inbound = Body;
+
 /// The error type a streaming body may fail with.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
