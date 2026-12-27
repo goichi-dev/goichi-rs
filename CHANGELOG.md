@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.18] - 2026-12-27
+
 ### Added
 
 - `App::stopper` returns a handle that stops the app from code, for a test, a Windows service
