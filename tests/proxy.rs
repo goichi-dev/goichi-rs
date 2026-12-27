@@ -9,7 +9,7 @@ use goichi::proxy::{Balance, HealthCheck, Proxy, Target, TcpProxy};
 use goichi::ws::{Message, WebSocket};
 use goichi::{App, Context};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio_tungstenite::connect_async;
 
 async fn upstream(name: &'static str) -> SocketAddr {
@@ -38,9 +38,14 @@ async fn upstream(name: &'static str) -> SocketAddr {
     start(app).await
 }
 
+/// A port that refuses connections. It stays taken until the process ends: a
+/// port that is free again can go to the server of another test.
 async fn dead() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap()
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = socket.local_addr().unwrap();
+    std::mem::forget(socket);
+    addr
 }
 
 async fn front(proxy: Proxy) -> SocketAddr {
@@ -370,10 +375,9 @@ async fn forwards_a_body_middleware_already_read() {
 
 #[tokio::test]
 async fn only_an_idempotent_request_is_sent_again_after_a_timeout() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
-    let hits = Arc::new(AtomicUsize::new(0));
+    let hits = Arc::new(Mutex::new(Vec::new()));
     let slow = {
         let hits = hits.clone();
         let mut app = App::new();
@@ -381,7 +385,8 @@ async fn only_an_idempotent_request_is_sent_again_after_a_timeout() {
             let hits = hits.clone();
             async move {
                 c.body().await?;
-                hits.fetch_add(1, Ordering::SeqCst);
+                let seen = format!("{} {}", c.method(), c.path());
+                hits.lock().unwrap().push(seen);
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 c.text("late")
             }
@@ -408,7 +413,7 @@ async fn only_an_idempotent_request_is_sent_again_after_a_timeout() {
         ("PUT", "pay=1", 2),
         ("GET", "", 2),
     ] {
-        hits.store(0, Ordering::SeqCst);
+        hits.lock().unwrap().clear();
         let mut stream = TcpStream::connect(addr).await.unwrap();
         let raw = format!(
             "{method} /api/pay HTTP/1.1\r\nhost: t\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
@@ -418,7 +423,8 @@ async fn only_an_idempotent_request_is_sent_again_after_a_timeout() {
         let mut answer = String::new();
         stream.read_to_string(&mut answer).await.unwrap();
         assert!(answer.starts_with("HTTP/1.1 504"), "{answer}");
-        assert_eq!(hits.load(Ordering::SeqCst), want, "{method} {body:?}");
+        let sent = vec![format!("{method} /api/pay"); want];
+        assert_eq!(*hits.lock().unwrap(), sent, "{method} {body:?}");
     }
 }
 
