@@ -9,7 +9,7 @@ use goichi::proxy::{Balance, HealthCheck, Proxy, Target, TcpProxy};
 use goichi::ws::{Message, WebSocket};
 use goichi::{App, Context};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio_tungstenite::connect_async;
 
 async fn upstream(name: &'static str) -> SocketAddr {
@@ -38,9 +38,14 @@ async fn upstream(name: &'static str) -> SocketAddr {
     start(app).await
 }
 
+/// A port that refuses connections. It stays taken until the process ends: a
+/// port that is free again can go to the server of another test.
 async fn dead() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap()
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = socket.local_addr().unwrap();
+    std::mem::forget(socket);
+    addr
 }
 
 async fn front(proxy: Proxy) -> SocketAddr {
