@@ -56,6 +56,9 @@ mod chain;
 mod conn;
 mod context;
 mod cookie;
+#[cfg(all(feature = "d1", any(target_family = "wasm", test)))]
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+pub mod d1;
 mod docs;
 mod error;
 mod file;

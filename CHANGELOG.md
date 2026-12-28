@@ -22,6 +22,9 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `BasicAuth` for a user name and password, as the middleware of goichi in Go.
 - `App::on_error` writes the answer to every error, `App::not_found` and `App::method_not_allowed` those to an unknown
   path and method. `Error::client_message` is the message a client may see.
+- **Queries to Cloudflare D1** with the new feature `d1`: `goichi::d1::Db` binds values, reads rows into your own types,
+  writes a struct with `insert`, `insert_all` and `update`, and runs a `batch` that is written whole or not at all.
+  What D1 changes without a word, such as an integer above 2^53, is an error. See `docs/workers.md`.
 - `Inbound` names the type of a request body, for the `tower` services behind `App::mount`.
 
 ## [0.0.18] - 2026-12-27
