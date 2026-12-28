@@ -85,6 +85,11 @@ jobs:
       - name: examples in the documentation
         run: cargo test --workspace --doc --locked
 
+      # In the workspace a crate also gets the features the others ask for. Its package has only its own.
+      - name: each package on its own
+        if: matrix.rust == 'stable'
+        run: cargo package --workspace --locked
+
   clippy:
     runs-on: ubuntu-latest
     timeout-minutes: 30

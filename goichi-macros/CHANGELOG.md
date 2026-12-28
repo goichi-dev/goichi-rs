@@ -6,6 +6,8 @@ changes are in [its changelog](https://github.com/goichi-dev/goichi-rs/blob/mast
 
 ## [Unreleased]
 
+## [0.0.1] - 2026-12-28
+
 ### Added
 
 - The derive macros `Validate` and `Input`.

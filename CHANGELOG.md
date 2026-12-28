@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.19] - 2026-12-28
+
 ### Added
 
 - **An app runs as a Cloudflare Worker**, compiled to WebAssembly, with the new feature `workers`:
