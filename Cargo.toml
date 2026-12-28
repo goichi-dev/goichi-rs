@@ -144,6 +144,10 @@ name = "proxy"
 required-features = ["proxy"]
 
 [[test]]
+name = "tcp_proxy"
+required-features = ["proxy"]
+
+[[test]]
 name = "proxy_tls"
 required-features = ["proxy-tls"]
 

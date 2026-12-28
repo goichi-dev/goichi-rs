@@ -23,7 +23,7 @@ type Connector = HttpConnector;
 
 use balance::{Active, Pool};
 pub use balance::{Balance, HealthCheck, Target};
-pub use tcp::{TcpProxy, TcpProxyBuilder};
+pub use tcp::{TcpConn, TcpProxy, TcpProxyBuilder};
 
 use crate::chain::BoxHandler;
 use crate::context::RequestBody;
@@ -586,24 +586,30 @@ fn pool(targets: Vec<Target>, balance: Balance) -> Arc<Pool> {
     Arc::new(Pool::new(targets, balance))
 }
 
+/// Trusts the root certificates of the system.
 #[cfg(feature = "proxy-tls")]
-fn https_client(config: Option<rustls::ClientConfig>) -> Client<Connector, Body> {
+fn system_tls() -> rustls::ClientConfig {
     use hyper_rustls::ConfigBuilderExt;
 
-    let mut config = config.unwrap_or_else(|| {
-        let builder = rustls::ClientConfig::builder_with_provider(crate::tls::config::provider())
-            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-            .expect("proxy: tls versions");
-        match builder.clone().with_native_roots() {
-            Ok(b) => b.with_no_client_auth(),
-            Err(e) => {
-                eprintln!("goichi: proxy found no system root certificates ({e}); https upstreams will fail");
-                builder
-                    .with_root_certificates(rustls::RootCertStore::empty())
-                    .with_no_client_auth()
-            }
+    let builder = rustls::ClientConfig::builder_with_provider(crate::tls::config::provider())
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .expect("proxy: tls versions");
+    match builder.clone().with_native_roots() {
+        Ok(b) => b.with_no_client_auth(),
+        Err(e) => {
+            eprintln!(
+                "goichi: proxy found no system root certificates ({e}); upstreams with TLS will fail"
+            );
+            builder
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth()
         }
-    });
+    }
+}
+
+#[cfg(feature = "proxy-tls")]
+fn https_client(config: Option<rustls::ClientConfig>) -> Client<Connector, Body> {
+    let mut config = config.unwrap_or_else(system_tls);
     config.alpn_protocols.clear();
     let mut http = HttpConnector::new();
     http.enforce_http(false);

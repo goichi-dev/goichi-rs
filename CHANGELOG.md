@@ -46,8 +46,17 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - **`Proxy::select`** picks the upstream of each request by its name, such as by tenant, and `set_upstream` and
   `remove_upstream` change them while the app runs. `ProxyBuilder::request_headers` changes the headers that go upstream, and
   `target_host` sends the target's own host. Health checks of all targets run at the same time.
+- **Hooks in `TcpProxy`**: `on_connect` can refuse a client before an upstream is asked, `on_client_data` and
+  `on_upstream_data` see, change or stop the bytes, `on_close` knows how many went through and `on_error` gets what went wrong,
+  which went unsaid before and is logged now. `idle_timeout` and `max_connections` limit connections, `tls` and
+  `tls_config` speak TLS to the upstreams, `listen_tls` and `serve_tls` to the clients, and `stopper` stops the proxy from code.
 - `Cors::allow_origin_fn` decides on origins that are not listed, and `expose_headers` lets a page read more headers.
 - `Inbound` names the type of a request body, for the `tower` services behind `App::mount`.
+
+### Changed
+
+- `TcpProxy` closes its open connections and ends its health checks when it stops, and `build` panics for a target that is not `host:port`, such as
+  one with `tcp://`, to which no connection was possible.
 
 ### Security
 

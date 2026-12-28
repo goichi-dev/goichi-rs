@@ -208,10 +208,11 @@ pub(crate) mod config {
             self
         }
 
-        #[cfg(feature = "mqtt")]
-        pub(crate) fn mqtt_acceptor(&self) -> Acceptor {
+        /// For a protocol that is not HTTP.
+        #[cfg(any(feature = "mqtt", feature = "proxy"))]
+        pub(crate) fn raw_acceptor(&self) -> Acceptor {
             let mut server = (*self.server).clone();
-            server.alpn_protocols.clear();
+            server.alpn_protocols.retain(|p| !alpn().contains(p));
             Acceptor {
                 inner: TlsAcceptor::from(Arc::new(server)),
                 timeout: self.handshake_timeout,
