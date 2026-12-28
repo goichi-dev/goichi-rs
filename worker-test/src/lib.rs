@@ -8,6 +8,7 @@ mod upstream;
 #[cfg(target_family = "wasm")]
 mod worker_app;
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 #[cfg(not(target_family = "wasm"))]
@@ -17,8 +18,8 @@ use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
 use bytes::Bytes;
 use futures_util::stream;
 use goichi::middleware::{
-    AllowedHosts, BasicAuth, BasicUser, Cache, Cors, Csrf, Idempotency, Jwt, KeyAuth, RateLimit,
-    RequestId, Timeout, Webhook,
+    AllowedHosts, BasicAuth, BasicUser, Cache, Cors, Csrf, ETag, Favicon, Idempotency, Jwt,
+    KeyAuth, Logger, Prometheus, RateLimit, RequestId, Timeout, Webhook,
 };
 use goichi::session::{self, MemoryStore, Sessions};
 use goichi::{
@@ -33,6 +34,7 @@ pub const MAX_BODY: usize = 64 << 10;
 pub const SECRET: &str = "0123456789abcdef0123456789abcdef";
 pub const BIG: usize = 3 << 20;
 
+static LAST_LOG: Mutex<String> = Mutex::new(String::new());
 static BIG_FILE: &[u8] = &[b'g'; BIG];
 
 #[derive(Serialize, Deserialize, Validate)]
@@ -219,7 +221,53 @@ pub fn app() -> App {
     app.get("/id", |c: Context| async move { c.text("ok") })
         .wrap(RequestId::new());
     app.get("/out", out::out).post("/out", out::out);
+    options(&mut app);
     app.get("/refused", |c: Context| async move { c.text("never") })
         .wrap(|_: Context, _: Next| async { Err(Error::forbidden()) });
     app
+}
+
+fn options(app: &mut App) {
+    app.wrap(Favicon::new()).health_check("/healthz");
+    app.get("/tagged", |c: Context| async move {
+        c.text(c.query("q").unwrap_or_default())
+    })
+    .wrap(ETag::new());
+    app.get("/token", |c: Context| async move { c.text("let in") })
+        .wrap(
+            Jwt::new(SECRET)
+                .cookie("session")
+                .issuer("https://id.test")
+                .audience("shop"),
+        );
+    app.get("/cors-asked", |c: Context| async move { c.text("ok") })
+        .wrap(
+            Cors::new()
+                .allow_origin_fn(|o| o.ends_with(".site.test"))
+                .expose_headers(["X-Total"])
+                .allow_credentials(true),
+        );
+    app.get("/logged/:id", |c: Context| async move { c.text("ok") })
+        .wrap(Logger::new().to(|r| {
+            let line = format!("{} {} {:?} {}", r.method, r.path, r.route, r.status);
+            *LAST_LOG.lock().unwrap() = line;
+        }));
+    app.get("/last-log", |c: Context| async move {
+        let line = LAST_LOG.lock().unwrap().clone();
+        c.text(line)
+    });
+    let metrics = Prometheus::new();
+    app.get("/counted/:id", |c: Context| async move {
+        match c.param("id").as_deref() {
+            Some("1") => c.text("one"),
+            _ => Err(Error::not_found("order")),
+        }
+    })
+    .wrap(metrics.clone());
+    app.get("/counts", move |c: Context| {
+        let all = metrics.render();
+        let steady = all.lines().filter(|l| !l.contains("_seconds_sum"));
+        let steady = steady.collect::<Vec<_>>().join("\n");
+        async move { c.text(steady) }
+    });
 }

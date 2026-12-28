@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use worker_test::{BIG, MAX_BODY, SECRET, Seen};
 
 const LOG: &str = "build/wrangler.log";
+const STATE: &str = "build/state";
 const JSON: &str = "Content-Type: application/json";
 const FORM: &str = "Content-Type: application/x-www-form-urlencoded";
 const NOISE: [&str; 7] = [
@@ -175,6 +176,11 @@ fn answers_as_a_server(s: &Servers) {
         .unwrap();
     let auth = format!("Authorization: Bearer {token}");
     let forged = format!("Authorization: Bearer {}x", &token[..token.len() - 1]);
+    let session = |iss: &str, aud: &str| {
+        let claims = serde_json::json!({ "exp": 4_102_444_800_u64, "iss": iss, "aud": aud });
+        let token = goichi::middleware::Jwt::new(SECRET).sign(&claims).unwrap();
+        format!("Cookie: session={token}")
+    };
     let gets: &[(&str, &[&str])] = &[
         ("/", &[]),
         ("/none", &[]),
@@ -247,12 +253,53 @@ fn answers_as_a_server(s: &Servers) {
         ("/cached?q=1", &[]),
         ("/cached?q=2", &[]),
         ("/graphql", &["Accept: text/html"]),
+        ("/favicon.ico", &[]),
+        ("/healthz", &[]),
+        ("/tagged?q=1", &[]),
+        ("/tagged?q=1", &["If-None-Match: \"other\""]),
+        ("/tagged?q=1", &["If-None-Match: *"]),
+        ("/tagged?q=1", &["If-None-Match: W/\"1-10vikkl\""]),
+        ("/tagged", &[]),
+        ("/token", &[]),
+        ("/token", &[&session("https://id.test", "shop")]),
+        ("/token", &[&session("https://id.test", "bank")]),
+        ("/token", &[&session("https://evil.test", "shop")]),
+        ("/cors-asked", &["Origin: https://a.site.test"]),
+        ("/cors-asked", &["Origin: https://evil.test"]),
+        ("/cors-asked", &["Origin: null"]),
+        ("/logged/7?token=secret", &[]),
+        ("/last-log", &[]),
+        ("/counted/1", &[]),
+        ("/counted/2", &[]),
+        ("/counts", &[]),
     ];
     for (target, headers) in gets {
         same(s, "GET", target, b"", headers);
     }
     same(s, "HEAD", "/", b"", &[]);
     same(s, "HEAD", "/big", b"", &[]);
+    same(s, "HEAD", "/tagged?q=1", b"", &[]);
+    let (log, counts) = (
+        get(s.worker, "/last-log", &[]),
+        get(s.worker, "/counts", &[]),
+    );
+    check!(
+        log.text() == r#"GET /logged/7 Some("/logged/:id") 200 OK"#,
+        "the record of the log: {}",
+        log.text()
+    );
+    let counted = r#"http_requests_total{method="GET",route="/counted/:id",status="404"} 1"#;
+    check!(
+        String::from_utf8_lossy(&counts.body).contains(counted),
+        "the counts: {}",
+        counts.text()
+    );
+    let tagged = get(s.worker, "/tagged?q=1", &[]);
+    let tag = format!("If-None-Match: {}", tagged.shown()[&"etag".to_owned()][0]);
+    check!(
+        get(s.worker, "/tagged?q=1", &[&tag]).code == 304,
+        "{tag} is not known again"
+    );
     same(s, "DELETE", "/", b"", &[]);
     same(s, "OPTIONS", "/order", b"", &[]);
     let preflight = [
@@ -792,9 +839,11 @@ fn build() {
 
 fn wrangler(port: u16, upstream: SocketAddr) -> Child {
     let log = std::fs::File::create(LOG).unwrap();
+    let _ = std::fs::remove_dir_all(STATE);
     Command::new("node")
         .args(["node_modules/wrangler/bin/wrangler.js", "dev", "--local"])
         .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
+        .args(["--persist-to", STATE])
         .args(["--var", &format!("UPSTREAM:http://{upstream}")])
         .args([
             "--inspector-port",
