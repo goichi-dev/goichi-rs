@@ -1340,10 +1340,15 @@ dependencies = [
 name = "goichi-otel"
 version = "0.0.1"
 dependencies = [
+ "bytes",
  "goichi",
+ "http-body 1.1.0",
  "opentelemetry",
  "opentelemetry_sdk",
+ "prost",
  "tokio",
+ "tonic",
+ "tonic-prost",
 ]
 
 [[package]]
