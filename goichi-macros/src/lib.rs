@@ -1,6 +1,7 @@
-//! The derive macro `Validate` of goichi. Use it as `goichi::Validate`.
+//! The derive macros `Validate` and `Input` of goichi. Use them as `goichi::Validate` and `goichi::Input`.
 
 mod case;
+mod input;
 
 use case::Case;
 use proc_macro2::{Span, TokenStream};
@@ -33,6 +34,31 @@ use syn::{
 pub fn derive_validate(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand(&input)
+        .unwrap_or_else(|err| err.to_compile_error())
+        .into()
+}
+
+/// Implements `goichi::Input` for a struct, which a handler then gets as its second argument.
+///
+/// ```ignore
+/// #[derive(goichi::Input, goichi::Validate)]
+/// struct ChangeOrder {
+///     #[input(path)]
+///     id: u64,
+///     #[input(query)]
+///     notify: Option<bool>,
+///     #[input(header = "X-Tenant")]
+///     tenant: String,
+///     #[validate(min = 1, max = 99)]
+///     quantity: i64,
+/// }
+/// ```
+///
+/// A field without `input` comes from the body. See `goichi::Input`.
+#[proc_macro_derive(Input, attributes(input, validate, serde, schemars))]
+pub fn derive_input(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    input::expand(&input)
         .unwrap_or_else(|err| err.to_compile_error())
         .into()
 }
@@ -78,8 +104,11 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     }
     let names = Names::of(&input.attrs)?;
     let mut checks = Vec::new();
+    let mut known = Vec::new();
     for field in &fields.named {
-        checks.push(check(field, &names)?);
+        let from = input::source_of(field, &names)?;
+        checks.push(check(field, &names, from.as_ref())?);
+        known.push(facts(field, &names, from.as_ref())?);
     }
     let name = &input.ident;
     let (generics, types, bounds) = input.generics.split_for_impl();
@@ -92,10 +121,58 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 #(#checks)*
             }
         }
+
+        #[automatically_derived]
+        impl #generics ::goichi::__private::Describe for #name #types #bounds {
+            fn describe(describer: &mut ::goichi::__private::Describer<'_>) {
+                #[allow(unused_imports)]
+                use ::goichi::__private::{NoFacts as _, Facts as _};
+                describer.object(::core::any::type_name::<Self>(), |describer| { #(#known)* });
+            }
+        }
     })
 }
 
-fn check(field: &Field, names: &Names) -> syn::Result<TokenStream> {
+/// Tells the API reference what the rules of a field say.
+fn facts(field: &Field, names: &Names, from: Option<&input::From>) -> syn::Result<TokenStream> {
+    let ident = field.ident.as_ref().expect("a named field");
+    let serde = SerdeField::of(&field.attrs)?;
+    let ty = &field.ty;
+    let nested = quote! {
+        (&::goichi::__private::Type::<#ty>(::core::marker::PhantomData)).describe(describer);
+    };
+    if serde.flatten {
+        return Ok(nested);
+    }
+    let name = match from {
+        Some(from) => from.name.clone(),
+        None => serde
+            .rename
+            .unwrap_or_else(|| names.rename(&ident.unraw().to_string())),
+    };
+    let defaults = serde.default;
+    let known = rules_of(&field.attrs)?.into_iter().map(|(rule, _)| {
+        let fact = match rule {
+            Rule::Required => quote!(Required {
+                optional: <#ty as ::goichi::validate::Empty>::OPTIONAL,
+                defaults: #defaults,
+            }),
+            Rule::OmitEmpty => quote!(OmitEmpty {
+                optional: <#ty as ::goichi::validate::Empty>::OPTIONAL,
+            }),
+            Rule::Text(name) => quote!(Text(#name)),
+            Rule::Limit(name, Limit { value, .. }) => quote!(Limit(#name, #value)),
+            Rule::OneOf(values, true) => quote!(OneOf(&[#(#values),*])),
+            Rule::OneOf(values, false) => quote!(OneOfNumbers(&[#(#values),*])),
+        };
+        quote!(::goichi::__private::Fact::#fact)
+    });
+    Ok(quote! {
+        describer.field(#name, &[#(#known),*], |describer| { #nested });
+    })
+}
+
+fn check(field: &Field, names: &Names, from: Option<&input::From>) -> syn::Result<TokenStream> {
     let ident = field.ident.as_ref().expect("a named field");
     let serde = SerdeField::of(&field.attrs)?;
     let rules = rules_of(&field.attrs)?;
@@ -113,9 +190,12 @@ fn check(field: &Field, names: &Names) -> syn::Result<TokenStream> {
         }
         return Ok(nested);
     }
-    let name = serde
-        .rename
-        .unwrap_or_else(|| names.rename(&ident.unraw().to_string()));
+    let name = match from {
+        Some(from) => from.name.clone(),
+        None => serde
+            .rename
+            .unwrap_or_else(|| names.rename(&ident.unraw().to_string())),
+    };
     let steps = rules.iter().map(|(rule, at)| {
         let at = Span::call_site().located_at(*at);
         step(rule, at, ident)
@@ -331,6 +411,8 @@ impl Names {
 struct SerdeField {
     rename: Option<String>,
     flatten: bool,
+    /// A default of its own, which may pass `required`.
+    default: bool,
 }
 
 impl SerdeField {
@@ -340,6 +422,7 @@ impl SerdeField {
             match key {
                 "rename" => out.rename = Some(value.ok_or(())?.value()),
                 "flatten" => out.flatten = true,
+                "default" => out.default = value.is_some(),
                 _ => {}
             }
             Ok(())

@@ -5,7 +5,9 @@ use hyper::{Method, StatusCode};
 use schemars::JsonSchema;
 
 use crate::chain::BoxMiddleware;
+use crate::describe::InputDocs;
 use crate::docs::{SchemaFn, schema_of};
+use crate::input::Content;
 use crate::{App, Group, Middleware};
 
 /// What the app knows about a registered route. Middleware reads it through
@@ -21,6 +23,15 @@ pub struct RouteInfo {
     pub(crate) tags: Vec<String>,
     pub(crate) request: Option<SchemaFn>,
     pub(crate) responses: Vec<(StatusCode, Option<SchemaFn>)>,
+    pub(crate) typed: Option<TypedDocs>,
+}
+
+/// What a typed handler reads and answers.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TypedDocs {
+    pub input: InputDocs,
+    pub status: StatusCode,
+    pub content: Content,
 }
 
 impl RouteInfo {
@@ -61,6 +72,7 @@ impl RouteInfo {
             tags: Vec::new(),
             request: None,
             responses: Vec::new(),
+            typed: None,
         }
     }
 }
@@ -257,6 +269,15 @@ macro_rules! route_options {
                 let $app = &mut *self.parent;
                 for route in &mut $get.routes[self.ids.clone()] {
                     route.info.responses.push((status, None));
+                }
+                self
+            }
+
+            pub(crate) fn typed_docs(self, docs: TypedDocs) -> Self {
+                let $app = &mut *self.parent;
+                for route in &mut $get.routes[self.ids.clone()] {
+                    crate::docs::check_input(&route.info, &docs.input);
+                    route.info.typed = Some(docs);
                 }
                 self
             }

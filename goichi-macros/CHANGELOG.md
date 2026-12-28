@@ -8,4 +8,4 @@ changes are in [its changelog](https://github.com/goichi-dev/goichi-rs/blob/mast
 
 ### Added
 
-- The derive macro `Validate`.
+- The derive macros `Validate` and `Input`.

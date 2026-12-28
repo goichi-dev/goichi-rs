@@ -22,9 +22,11 @@ use goichi::middleware::{
     AllowedHosts, BasicAuth, BasicUser, Cache, Cors, Csrf, ETag, Favicon, Idempotency, Jwt,
     KeyAuth, Logger, Prometheus, RateLimit, RequestId, Timeout, Webhook,
 };
+use goichi::schemars::JsonSchema;
 use goichi::session::{self, MemoryStore, Sessions};
 use goichi::{
-    App, Body, Config, Context, Cookie, Error, Next, Response, Result, StatusCode, Validate,
+    Answer, App, Body, Config, Context, Cookie, Docs, Error, Input, Next, Response, Result,
+    StatusCode, Validate,
 };
 use http_body::Frame;
 use http_body_util::StreamBody;
@@ -44,6 +46,45 @@ struct Order {
     item: String,
     #[validate(gte = 1, lte = 99)]
     count: i64,
+}
+
+/// Read from every place a request has.
+#[derive(Input, Validate)]
+struct Change {
+    #[input(path)]
+    id: u64,
+    #[input(query)]
+    #[serde(default)]
+    tag: Vec<String>,
+    #[input(header)]
+    x_tenant: String,
+    #[validate(required, max = 10)]
+    item: String,
+    #[validate(gte = 1, lte = 99)]
+    count: Option<i64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[schemars(crate = "goichi::schemars")]
+struct Changed {
+    id: u64,
+    tag: Vec<String>,
+    tenant: String,
+    item: String,
+    count: Option<i64>,
+}
+
+async fn change(c: Context, i: Change) -> Result<Answer<Changed>> {
+    let answer = Answer::new(Changed {
+        id: i.id,
+        tag: i.tag,
+        tenant: i.x_tenant,
+        item: i.item,
+        count: i.count,
+    });
+    answer
+        .header("X-Changed", "yes")?
+        .cookie(&c, &Cookie::new("changed", "1"))
 }
 
 struct Query;
@@ -229,6 +270,10 @@ pub fn app() -> App {
 }
 
 fn options(app: &mut App) {
+    app.docs(Docs::new("Worker").path("/reference"));
+    app.put_typed("/typed/:id", change)
+        .delete_typed("/typed", |_, (): ()| async { Ok(()) })
+        .get_typed("/typed", |_, (): ()| async { Ok("typed") });
     app.wrap(Favicon::new()).health_check("/healthz");
     app.get("/tagged", |c: Context| async move {
         c.text(c.query("q").unwrap_or_default())

@@ -2,6 +2,7 @@
 //! `fuzz/` call these with libFuzzer; `cargo test` calls them with a few
 //! random inputs. Not part of the API: built for tests and fuzzing only.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::net::{IpAddr, SocketAddr};
@@ -89,24 +90,48 @@ pub fn form(data: &[u8]) {
     for (name, value) in &pairs {
         lists.entry(name.clone()).or_default().push(value.clone());
     }
-    reads_as(&pairs, &lists, |values| Some(values.to_vec()));
-    reads_as(&pairs, &lists, |values| Some(values[0].clone()));
-    reads_as(&pairs, &lists, |values| values[0].parse::<u8>().ok());
-    reads_as(&pairs, &lists, |values| {
+    reads_as(values::read, &pairs, &lists, |values| Some(values.to_vec()));
+    reads_as(values::read, &pairs, &lists, |values| {
+        Some(values[0].clone())
+    });
+    reads_as(values::read, &pairs, &lists, |values| {
+        values[0].parse::<u8>().ok()
+    });
+    reads_as(values::read, &pairs, &lists, |values| {
         if values.iter().all(String::is_empty) {
             return Some(None);
         }
         values[0].parse::<i64>().ok().map(Some)
     });
-    reads_as(&pairs, &lists, |values| match values[0].as_str() {
-        "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
-        "0" | "f" | "F" | "false" | "FALSE" | "False" => Some(false),
-        _ => None,
+    reads_as(values::read, &pairs, &lists, |values| {
+        match values[0].as_str() {
+            "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
+            "0" | "f" | "F" | "false" | "FALSE" | "False" => Some(false),
+            _ => None,
+        }
+    });
+    let headers = |values: &[String]| {
+        let line = values.join(",");
+        let items = line.split(',').map(|v| v.trim().to_owned());
+        Some(items.filter(|v| !v.is_empty()).collect::<Vec<_>>())
+    };
+    reads_as(values::read_headers, &pairs, &lists, headers);
+    reads_as(values::read_headers, &pairs, &lists, |values| {
+        headers(values)?
+            .iter()
+            .map(|v| v.parse::<u8>().ok())
+            .collect::<Option<Vec<_>>>()
+    });
+    reads_as(values::read_headers, &pairs, &lists, |values| {
+        Some(values[0].clone())
     });
 }
 
-fn reads_as<T: DeserializeOwned + PartialEq + Debug>(
-    pairs: &[(String, String)],
+type Pair<'a> = (Cow<'a, str>, Cow<'a, str>);
+
+fn reads_as<'a, T: DeserializeOwned + PartialEq + Debug>(
+    read: impl Fn(std::vec::IntoIter<Pair<'a>>) -> crate::Result<BTreeMap<String, T>>,
+    pairs: &'a [(String, String)],
     lists: &BTreeMap<String, Vec<String>>,
     want: impl Fn(&[String]) -> Option<T>,
 ) {
@@ -114,7 +139,8 @@ fn reads_as<T: DeserializeOwned + PartialEq + Debug>(
         .iter()
         .map(|(name, values)| Some((name.clone(), want(values)?)))
         .collect();
-    let got = values::read(pairs.iter().map(|(k, v)| (k.into(), v.into())));
+    let sent: Vec<Pair<'a>> = pairs.iter().map(|(k, v)| (k.into(), v.into())).collect();
+    let got = read(sent.into_iter());
     if let Err(err) = &got {
         assert_eq!(err.status(), 400, "a form nobody can send right");
         assert!(err.message().len() < 100, "a long answer");
@@ -566,6 +592,7 @@ mod tests {
         b"POST /open?a=1 HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n3\r\na=b\r\n0\r\n\r\n",
         b"POST /open HTTP/1.1\r\nHost: x\r\nContent-Length: 58\r\nContent-Type: multipart/form-data; boundary=B\r\nCookie: a=\"1\r\n\r\n--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--B--\r\n",
         b"n=1&n=2&b=true&%6e=-9&a+b=%E0%B8%81&=&c&n=",
+        b"n=1,2&n=%203%20,,&b=%2c&c=,x,&n=4",
         b"k3y",
         b"user:pa:ss",
         b"open:",

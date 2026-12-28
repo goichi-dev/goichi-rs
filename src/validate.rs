@@ -45,7 +45,7 @@
 //! | `one_of = ["a", "b"]`, `one_of = [1, 2]` | one of these |
 //!
 //! `None` passes every rule but `required`, and so does an empty string with `email`, `url`, `uuid`, `numeric`,
-//! `alpha`, `alphanum` and `one_of`: add `required` when there has to be a value. `Some` passes `required`
+//! `alpha` and `alphanum`: add `required` when there has to be a value. `Some` passes `required`
 //! whatever it holds.
 //!
 //! The fields of a struct that has rules itself are checked too, also in an `Option`, `Box`, `Rc`, `Arc`, list, set or
@@ -357,10 +357,7 @@ impl Checker {
 
     /// The rule `one_of` with strings.
     pub fn one_of<T: Text + ?Sized>(&mut self, value: &T, set: &[&str]) {
-        if value
-            .text()
-            .is_some_and(|s| !s.is_empty() && !set.contains(&s))
-        {
+        if value.text().is_some_and(|s| !set.contains(&s)) {
             self.fail(format_args!("must be one of [{}]", set.join(" ")));
         }
     }
@@ -449,6 +446,10 @@ impl Size {
     note = "they work on strings, numbers, bool, lists and `Option`"
 )]
 pub trait Empty {
+    /// Whether `required` looks only at whether there is a value, as with `Option`.
+    #[doc(hidden)]
+    const OPTIONAL: bool = false;
+
     /// Whether this counts as no value.
     fn is_empty_value(&self) -> bool;
 }
@@ -560,6 +561,8 @@ impl Empty for bool {
 }
 
 impl<T> Empty for Option<T> {
+    const OPTIONAL: bool = true;
+
     fn is_empty_value(&self) -> bool {
         self.is_none()
     }
@@ -583,6 +586,10 @@ impl<T: Measure> Measure for Option<T> {
     }
 }
 
+impl Validate for () {
+    fn check(&self, _: &mut Checker) {}
+}
+
 impl<T: Validate> Validate for Option<T> {
     fn check(&self, checker: &mut Checker) {
         if let Some(value) = self {
@@ -594,6 +601,8 @@ impl<T: Validate> Validate for Option<T> {
 macro_rules! pointers {
     ($($t:ty)*) => {$(
         impl<T: Empty + ?Sized> Empty for $t {
+            const OPTIONAL: bool = T::OPTIONAL;
+
             fn is_empty_value(&self) -> bool {
                 (**self).is_empty_value()
             }
@@ -832,6 +841,53 @@ fn escapes_are_whole(s: &str) -> bool {
 /// ```
 #[cfg(doctest)]
 struct DoesNotCompile;
+
+/// A place that does not exist:
+/// ```compile_fail
+/// #[derive(goichi::Input, goichi::Validate)] struct T { #[input(cookie)] v: String }
+/// ```
+/// Two places:
+/// ```compile_fail
+/// #[derive(goichi::Input, goichi::Validate)] struct T { #[input(path)] #[input(query)] v: String }
+/// ```
+/// One name twice:
+/// ```compile_fail
+/// #[derive(goichi::Input, goichi::Validate)] struct T { #[input(header = "X-A")] v: String, #[input(header = "x-a")] w: String }
+/// ```
+/// A place for a flattened field:
+/// ```compile_fail
+/// #[derive(serde::Deserialize, goichi::schemars::JsonSchema)] #[schemars(crate = "goichi::schemars")] struct Inner {}
+/// #[derive(goichi::Input, goichi::Validate)] struct T { #[input(query)] #[serde(flatten)] v: Inner }
+/// ```
+/// A default for the whole struct:
+/// ```compile_fail
+/// #[derive(Default, goichi::Input, goichi::Validate)] #[serde(default)] struct T { v: String }
+/// ```
+/// Rules that are never checked:
+/// ```compile_fail
+/// #[derive(goichi::Input)] struct T { #[validate(required)] v: String }
+/// ```
+/// A place without the derive:
+/// ```compile_fail
+/// #[derive(goichi::Validate)] struct T { #[input(path)] v: String }
+/// ```
+/// An enum:
+/// ```compile_fail
+/// #[derive(goichi::Input)] enum T { A }
+/// ```
+/// An answer that cannot be sent:
+/// ```compile_fail
+/// struct Order;
+/// goichi::App::new().get_typed("/", |_, (): ()| async { Ok(Order) });
+/// ```
+/// The same shapes without a mistake:
+/// ```
+/// #[derive(serde::Deserialize, goichi::schemars::JsonSchema)] #[schemars(crate = "goichi::schemars")] struct Inner {}
+/// #[derive(goichi::Input, goichi::Validate)] struct T { #[input(header = "X-A")] v: String, #[input(query = "X-A")] w: String, #[serde(flatten)] i: Inner, #[serde(default)] #[validate(required)] n: String }
+/// goichi::App::new().post_typed("/", |_, _: T| async { Ok(1) });
+/// ```
+#[cfg(doctest)]
+struct DoesNotCompileEither;
 
 #[doc(hidden)]
 pub mod __private {

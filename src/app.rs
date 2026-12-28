@@ -30,7 +30,7 @@ use crate::conn::{ActiveBody, Guarded};
 use crate::conn::{ConnState, Limits};
 use crate::context::{json_error, with_body};
 use crate::docs::Docs;
-use crate::route::{GroupEntry, Route, RouteEntry, RouteInfo};
+use crate::route::{GroupEntry, Route, RouteEntry, RouteInfo, TypedDocs};
 use crate::router::{Params, Router};
 #[cfg(not(target_family = "wasm"))]
 use crate::stop::{self, Stopping};
@@ -401,6 +401,100 @@ macro_rules! registration {
                 Fut: Future<Output = Result<Response>> + Send + 'static,
             {
                 self.route(Method::DELETE, path, handler)
+            }
+
+            /// Registers a typed handler for `method` on `path`. It gets what it asks for as its second argument, read
+            /// from the request and checked, and what it returns is the answer; the API reference shows both. See
+            /// `Input` for what it can read and `Output` for what it can return.
+            ///
+            /// # Panics
+            ///
+            /// As `route` does, and when the input cannot be read from any request to this route: a path parameter the
+            /// path does not have, a header name that is none, a field of the path, the query or a header that holds an object, or for `GET` and
+            /// `HEAD` a field from the body.
+            pub fn typed<F, Fut, In, Out>(
+                &mut self,
+                method: Method,
+                path: &str,
+                handler: F,
+            ) -> Route<'_, Self>
+            where
+                F: Fn(Context, In) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Out>> + Send + 'static,
+                In: crate::Input,
+                Out: crate::Output,
+            {
+                let docs = TypedDocs {
+                    input: In::docs(),
+                    status: crate::input::default_status(&method, Out::content()),
+                    content: Out::content(),
+                };
+                let handler = crate::input::handler(&method, handler);
+                let id = self.add(Some(method), path, handler);
+                Route::new(self, id).typed_docs(docs)
+            }
+
+            /// Registers a typed `GET` handler; see `typed`. `HEAD` requests are served by it too.
+            pub fn get_typed<F, Fut, In, Out>(&mut self, path: &str, handler: F) -> Route<'_, Self>
+            where
+                F: Fn(Context, In) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Out>> + Send + 'static,
+                In: crate::Input,
+                Out: crate::Output,
+            {
+                self.typed(Method::GET, path, handler)
+            }
+
+            /// Registers a typed `POST` handler; see `typed`. Its answer has status `201`.
+            pub fn post_typed<F, Fut, In, Out>(&mut self, path: &str, handler: F) -> Route<'_, Self>
+            where
+                F: Fn(Context, In) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Out>> + Send + 'static,
+                In: crate::Input,
+                Out: crate::Output,
+            {
+                self.typed(Method::POST, path, handler)
+            }
+
+            /// Registers a typed `PUT` handler; see `typed`.
+            pub fn put_typed<F, Fut, In, Out>(&mut self, path: &str, handler: F) -> Route<'_, Self>
+            where
+                F: Fn(Context, In) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Out>> + Send + 'static,
+                In: crate::Input,
+                Out: crate::Output,
+            {
+                self.typed(Method::PUT, path, handler)
+            }
+
+            /// Registers a typed `PATCH` handler; see `typed`.
+            pub fn patch_typed<F, Fut, In, Out>(
+                &mut self,
+                path: &str,
+                handler: F,
+            ) -> Route<'_, Self>
+            where
+                F: Fn(Context, In) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Out>> + Send + 'static,
+                In: crate::Input,
+                Out: crate::Output,
+            {
+                self.typed(Method::PATCH, path, handler)
+            }
+
+            /// Registers a typed `DELETE` handler; see `typed`.
+            pub fn delete_typed<F, Fut, In, Out>(
+                &mut self,
+                path: &str,
+                handler: F,
+            ) -> Route<'_, Self>
+            where
+                F: Fn(Context, In) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<Out>> + Send + 'static,
+                In: crate::Input,
+                Out: crate::Output,
+            {
+                self.typed(Method::DELETE, path, handler)
             }
         }
     };
@@ -912,7 +1006,8 @@ impl Server {
     pub(crate) fn build(mut app: App) -> Self {
         for docs in std::mem::take(&mut app.docs) {
             let spec = Bytes::from(
-                serde_json::to_vec(&docs.spec(&app.routes)).expect("OpenAPI document serializes"),
+                serde_json::to_vec(&docs.spec(&app.routes, app.answers.on_error.is_none()))
+                    .expect("OpenAPI document serializes"),
             );
             let page = Bytes::from(docs.page());
             let spec_path = docs.spec_path();
