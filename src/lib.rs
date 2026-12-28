@@ -86,6 +86,7 @@ pub mod sse;
 mod stop;
 pub mod tls;
 pub mod upload;
+pub mod validate;
 #[cfg(target_family = "wasm")]
 pub mod workers;
 #[cfg(not(target_family = "wasm"))]
@@ -98,6 +99,7 @@ pub use context::{Context, Reply};
 pub use cookie::{Cookie, SameSite};
 pub use docs::Docs;
 pub use error::{Error, Result};
+pub use goichi_macros::Validate;
 pub use http;
 pub use hyper::{Method, StatusCode};
 #[cfg(feature = "mcp")]
@@ -105,6 +107,7 @@ pub use rmcp;
 pub use route::{Route, RouteInfo};
 pub use schemars;
 pub use stop::Stopper;
+pub use validate::Validate;
 
 /// An HTTP response.
 pub type Response = hyper::Response<Body>;

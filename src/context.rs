@@ -8,7 +8,7 @@ use crate::router::Params;
 #[cfg(not(target_family = "wasm"))]
 use crate::upload::UploadRules;
 use crate::upload::{Form, FormFile};
-use crate::{Body, Error, Response, Result, RouteInfo};
+use crate::{Body, Error, Response, Result, RouteInfo, Validate};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Limited};
 use hyper::header::{CONTENT_TYPE, HeaderValue};
@@ -215,10 +215,19 @@ impl Context {
         }
     }
 
-    /// Reads the request body as JSON into `T`.
+    /// Reads the request body as JSON into `T`, without checking its rules as `bind` does.
     pub async fn bind_json<T: DeserializeOwned>(&mut self) -> Result<T> {
         let bytes = self.body().await?;
         serde_json::from_slice(&bytes).map_err(|_| Error::bad_request("invalid JSON body"))
+    }
+
+    /// Reads the request body as JSON into `T` and checks its rules; see
+    /// `goichi::validate`. A body that cannot be read fails with `400`, and one that
+    /// breaks a rule with `422` and the list of what is wrong.
+    pub async fn bind<T: DeserializeOwned + Validate>(&mut self) -> Result<T> {
+        let value: T = self.bind_json().await?;
+        value.validate()?;
+        Ok(value)
     }
 
     /// The submitted form, read from the body: `multipart/form-data` or

@@ -2,7 +2,7 @@ name: Publish
 
 on:
   push:
-    tags: ['v*', 'goichi-redis-v*']
+    tags: ['v*', 'goichi-macros-v*', 'goichi-redis-v*']
 
 permissions:
   contents: read
@@ -45,6 +45,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           case "$TAG" in
+            goichi-macros-v*) package=goichi-macros; want=${TAG#goichi-macros-v} ;;
             goichi-redis-v*) package=goichi-redis; want=${TAG#goichi-redis-v} ;;
             v*) package=goichi; want=${TAG#v} ;;
             *) echo "unknown tag $TAG"; exit 1 ;;

@@ -53,6 +53,8 @@ already trusts. goichi-rs adds the layer on top.
 - Forms and file uploads (`goichi::upload`): `form_value` never reads the URL,
   and `save_upload` stores a file under a random name after checking its
   type from the content, never from the name the client sent.
+- Request checks (`#[derive(Validate)]`): rules on the fields, the same ones and the same messages as
+  goichi in Go. A misspelt rule does not compile.
 - Cookies with safe defaults, file serving and downloads that cannot leave
   their root, open-redirect-proof redirects, server-sent events, and
   `app.test` to run requests through the whole app without a port.
@@ -565,6 +567,54 @@ file; `If-Range` is compared by date). `download` adds a `Content-Disposition`
 with the last path element of the filename in an ASCII form and an RFC 5987
 UTF-8 form. Serve user uploads with `download`: inline, an uploaded HTML or
 SVG file would run as a page of your site.
+
+## Request checks
+
+Write the rules next to the fields, and `c.bind()` answers a body that breaks one with `422`:
+
+```rust
+use goichi::Validate;
+
+#[derive(serde::Deserialize, Validate)]
+struct NewOrder {
+    #[validate(required, max = 100)]
+    customer: String,
+    #[validate(email)]
+    contact: Option<String>,
+    #[validate(one_of = ["web", "app"])]
+    channel: String,
+    #[validate(min = 1, max = 50)]
+    items: Vec<Item>,
+}
+
+#[derive(serde::Deserialize, Validate)]
+struct Item {
+    #[validate(required)]
+    sku: String,
+    #[validate(gte = 1, lte = 99)]
+    quantity: u32,
+}
+
+app.post("/orders", |mut c: Context| async move {
+    let order: NewOrder = c.bind().await?;
+    c.status(StatusCode::CREATED).text(order.customer)
+});
+```
+
+```json
+{"error":"validation failed: customer is required; items[0].quantity must be >= 1"}
+```
+
+The rules are `required`, `omitempty`, `email`, `url`, `uuid`, `numeric`, `alpha`, `alphanum`, `min`, `max`,
+`len`, `gt`, `gte`, `lt`, `lte` and `one_of`; `goichi::validate` in the
+[reference](https://docs.rs/goichi/latest/goichi/validate/) says what each passes. A rule that does not exist, and one
+that makes no sense for the type of its field, is a compile error. An empty string passes the rules for a form, such as
+`email` and `one_of`: add `required` when there has to be a value.
+
+A type that holds rules is checked wherever it is a field, also in an `Option`, a list or a map. For a rule of
+your own, such as an end that has to be after a start, implement `Validate` by hand. `value.validate()` checks a value that did not come from
+a body, and `c.bind_json()` reads one without checking it. With `#[derive(JsonSchema)]` on the same struct the API
+reference shows `required`, `email` and `url`.
 
 ## Forms and uploads
 
@@ -1081,7 +1131,7 @@ let app = App::with_config(Config {
 ```
 
 - `read_timeout` (default 60 s) bounds how long a client may take to send its
-  request headers, and separately its body when `c.body()` / `c.bind_json()`
+  request headers, and separately its body when `c.body()` / `c.bind()`
   reads it (`408` when it runs out), so slowloris clients cannot hold sockets.
 - `write_timeout` (default 60 s) applies to each write the client leaves
   blocked by not reading; long downloads and quiet SSE streams keep going.

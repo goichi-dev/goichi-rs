@@ -1282,6 +1282,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "getrandom 0.4.4",
+ "goichi-macros",
  "hmac",
  "http 1.6.0",
  "http-body 1.1.0",
@@ -1311,6 +1312,15 @@ dependencies = [
  "url",
  "web-time",
  "worker",
+]
+
+[[package]]
+name = "goichi-macros"
+version = "0.0.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
