@@ -460,8 +460,8 @@ const SEARCHES: [(&str, u16, &str); 19] = [
     ),
     (
         "text=a&price=inf",
-        422,
-        r#"{"error":"validation failed: price must be <= 100"}"#,
+        400,
+        r#"{"error":"invalid value for field price"}"#,
     ),
     (
         "text=a&sort=left",
