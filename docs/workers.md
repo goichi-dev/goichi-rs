@@ -46,8 +46,8 @@ fn start() {
 }
 
 #[event(fetch)]
-async fn fetch(req: HttpRequest, env: Env, _: worker::Context) -> worker::Result<HttpResponse> {
-    APP.fetch(req, env).await
+async fn fetch(req: HttpRequest, env: Env, ctx: worker::Context) -> worker::Result<HttpResponse> {
+    APP.fetch(req, env, ctx).await
 }
 ```
 
@@ -73,20 +73,145 @@ its dependencies.
 
 ## Bindings
 
-A handler reads variables, secrets and bindings from the `Env` of its request:
+`Context::env` gives a handler the variables, secrets and bindings of the Worker. An error of the crate `worker` can go on
+with `?`: the client gets a `500` and the log the reason.
 
 ```rust
-use worker::Env;
-
 async fn greeting(c: Context) -> Result<Response> {
-    let env = c.get::<Env>().ok_or_else(|| Error::internal("not in a Worker"))?;
-    let text = env.var("GREETING").map_err(|e| Error::internal(e.to_string()))?;
-    c.text(text.to_string())
+    let text = c.env()?.var("GREETING")?.to_string();
+    c.text(text)
 }
 ```
 
 The futures of the crate `worker` are not `Send`, and those of a handler must be. Wrap what waits for a binding in
 `worker::send::SendFuture::new(async { .. })`; a Worker has one thread, so nothing is lost by it.
+
+## Work after the answer
+
+`Context::wait_until` goes on with work after the client has its answer. Cloudflare gives it 30 seconds:
+
+```rust
+async fn cancel(c: Context) -> Result<Response> {
+    let token = c.env()?.secret("LINE_TOKEN")?.to_string();
+    c.wait_until(async move {
+        if let Err(err) = notify(&token, "Your booking was cancelled").await {
+            worker::console_error!("notify: {err}");
+        }
+    });
+    c.no_content()
+}
+```
+
+It takes values with it, not the `Context`, and logs its own errors, as nobody else sees them.
+
+## Work on a schedule
+
+A cron trigger calls a function of its own, which no request from outside can reach:
+
+```toml
+[triggers]
+crons = ["*/15 * * * *"]
+```
+
+```rust
+#[event(scheduled)]
+async fn scheduled(event: worker::ScheduledEvent, env: Env, _: worker::ScheduleContext) {
+    if let Err(err) = send_reminders(&env).await {
+        worker::console_error!("{}: {err}", event.cron());
+    }
+}
+```
+
+`curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=*/15+*+*+*+*"` runs it under `wrangler dev`.
+
+## Requests to other servers
+
+With the feature `httpclient`, `goichi::httpclient` works as it does on a server, `https://` included, and sends its requests
+with the `fetch` of the Worker:
+
+```rust
+use goichi::httpclient::{Client, Config, Request};
+
+static LINE: LazyLock<Client> = LazyLock::new(|| {
+    Client::new(Config {
+        allow_hosts: vec!["api.line.me".into()],
+        ..Config::default()
+    })
+});
+
+async fn notify(token: &str, text: &str) -> Result<()> {
+    let req = Request::post("https://api.line.me/v2/bot/message/push")
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({ "to": USER, "messages": [{ "type": "text", "text": text }] }))?;
+    let res = LINE.send(req).await?;
+    if !res.ok() {
+        return Err(Error::internal(format!("LINE answers {}", res.status)));
+    }
+    Ok(())
+}
+```
+
+Three things differ from a server. `max_conns_per_host`, `idle_timeout` and `http2` are Cloudflare's to decide. The answer
+arrives unpacked when it was compressed. And the client sees no address of a name, only one written in the URL: it refuses
+private ones there and `localhost`, and leaves names to Cloudflare's network. For a URL that a user supplied set
+`allow_hosts`, or add `global_fetch_strictly_public` to `compatibility_flags`, without which `fetch` to a name in your own zone goes
+past the rules you set for it.
+
+## Rate limits
+
+`workers::RateLimiter` limits each client with a rate limiting binding, which counts for all copies of the Worker in a
+Cloudflare location:
+
+```toml
+[[ratelimits]]
+name = "API_LIMIT"
+namespace_id = "1001"
+simple = { limit = 100, period = 60 }
+```
+
+```rust
+let mut api = app.group("/api");
+api.wrap(RateLimiter::new("API_LIMIT"));
+api.get("/orders", orders)
+    .wrap(RateLimiter::new("ORDERS_LIMIT").key(|c| user_id(c)));
+```
+
+It answers as `RateLimit` does. The count is not exact, by design of Cloudflare: for an exact one, such as five tries of a
+password, count in D1 too.
+
+## Static files
+
+`workers::assets` answers with the static assets of the Worker. As `not_found` it serves a single page app next to the API:
+
+```toml
+[assets]
+directory = "dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+```
+
+```rust
+app.not_found(|c: Context| async move {
+    if c.path().starts_with("/api/") {
+        return Err(Error::new(StatusCode::NOT_FOUND, "not found"));
+    }
+    workers::assets(c, "ASSETS").await
+});
+```
+
+## Passwords
+
+`workers::pbkdf2` and `workers::verify_pbkdf2` compute PBKDF2 with SHA-256 in the runtime, which takes far less CPU time than
+WebAssembly. Cloudflare allows 100 000 iterations at most, which `wrangler dev` does not check.
+
+```rust
+let mut salt = [0; 16];
+getrandom::fill(&mut salt).map_err(|e| Error::internal(e.to_string()))?;
+let hash = workers::pbkdf2(password.as_bytes(), &salt, 100_000).await?;
+
+let same = workers::verify_pbkdf2(tried.as_bytes(), &salt, 100_000, &hash).await?;
+```
 
 ## Queries to D1
 
@@ -157,7 +282,7 @@ In a scheduled event there is no `Context`: use `Db::new(env.d1("DB")?)`.
 - **Memory is not shared by all requests.** Cloudflare runs several copies of a Worker and ends them when it likes.
   `RateLimit`, `Sessions`, `Cache` and `Idempotency` with their store in memory work inside one copy only: a rate limit
   lets more through than it says, and a session may be gone at the next request. Give them a store outside the Worker,
-  or use the rate limiting rules of Cloudflare.
+  and use `workers::RateLimiter` for a rate limit.
 - `Context::remote_addr` is the address in `CF-Connecting-IP`, which Cloudflare sets itself, with port 0.
   `Context::is_https` follows the URL of the request. `X-Forwarded-For` and `X-Forwarded-Proto` from the client are
   not believed.
@@ -170,7 +295,7 @@ In a scheduled event there is no `Context`: use `Db::new(env.d1("DB")?)`.
 - `App::listen`, `ws`, `sse`, `pubsub`, `Compress`, `send_file`, `download`, `save_upload` and `App::test` do not exist there.
   Cloudflare compresses answers itself, and `send_embedded` sends files that were compiled in. Any other stream works
   with `Body::new`.
-- The features `tls`, `autotls`, `proxy`, `mqtt`, `httpclient`, `grpc`, `connect` and `mcp` do not compile there. `graphql` does.
+- The features `tls`, `autotls`, `proxy`, `mqtt`, `httpclient-tls`, `grpc`, `connect` and `mcp` do not compile there. `graphql` and `httpclient` do.
 
 ## CPU time and size
 

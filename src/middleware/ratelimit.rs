@@ -524,7 +524,18 @@ fn retry_after_secs(nanos: u64) -> u64 {
     nanos.div_ceil(1_000_000_000).max(1)
 }
 
-fn group(ip: IpAddr) -> IpAddr {
+pub(crate) fn too_many(retry_after: u64) -> Response {
+    let mut res = json_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too many requests, slow down",
+    );
+    res.headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from(retry_after));
+    res
+}
+
+/// The clients that share one limit: an IPv4 address or an IPv6 `/64`.
+pub(crate) fn group(ip: IpAddr) -> IpAddr {
     match canonical(ip) {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
         v4 => v4,
@@ -543,13 +554,7 @@ impl Middleware for RateLimit {
             };
             let reset = retry_after_secs(verdict.reset);
             let mut res = if verdict.over {
-                let mut res = json_error(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "too many requests, slow down",
-                );
-                res.headers_mut()
-                    .insert(RETRY_AFTER, HeaderValue::from(reset));
-                res
+                too_many(reset)
             } else {
                 next.run(c).await
             };

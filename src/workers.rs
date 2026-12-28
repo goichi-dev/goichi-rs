@@ -5,10 +5,19 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use hyper::{Request, Response};
+use worker::js_sys::futures::spawn_local;
+use worker::send::SendFuture;
 
 use crate::app::{RemoteAddr, Server};
+use crate::chain::Found;
 use crate::conn::ConnState;
-use crate::{App, Body, Inbound};
+use crate::{App, Body, Context, Error, Inbound, Result};
+
+mod limiter;
+mod password;
+
+pub use limiter::RateLimiter;
+pub use password::{pbkdf2, verify_pbkdf2};
 
 pub use worker;
 
@@ -35,11 +44,12 @@ impl Worker {
     }
 
     /// Answers one request. Handlers get the bindings of the Worker with
-    /// `c.get::<worker::Env>()`.
+    /// `Context::env`.
     pub async fn fetch(
         &self,
         req: worker::HttpRequest,
         env: worker::Env,
+        ctx: worker::Context,
     ) -> worker::Result<worker::HttpResponse> {
         let mut req = req.map(|body| Inbound::new(Body::new(body)));
         let peer = req
@@ -50,6 +60,7 @@ impl Worker {
         req.extensions_mut()
             .insert(RemoteAddr(SocketAddr::new(peer, 0)));
         req.extensions_mut().insert(env);
+        req.extensions_mut().insert(Arc::new(ctx));
         let res = self.0.handle(req, ConnState::new()).await;
         let (parts, body) = res.into_parts();
         let body = match body.buffered() {
@@ -60,5 +71,65 @@ impl Worker {
             None => worker::Body::from_stream(http_body_util::BodyDataStream::new(body))?,
         };
         Ok(Response::from_parts(parts, body))
+    }
+}
+
+/// In a Worker only.
+impl Context {
+    /// The variables, secrets and bindings of the Worker.
+    ///
+    /// ```ignore
+    /// let token = c.env()?.secret("TOKEN")?.to_string();
+    /// ```
+    pub fn env(&self) -> Result<&worker::Env> {
+        self.get()
+            .ok_or_else(|| Error::internal("no worker::Env: this is not a request of a Worker"))
+    }
+
+    /// Goes on with `work` after the client has its answer, such as sending a message nobody
+    /// waits for. Cloudflare gives it 30 seconds. It takes values with it, not the `Context`, and
+    /// has to log its own errors: nobody else sees them.
+    ///
+    /// ```ignore
+    /// let token = c.env()?.secret("TOKEN")?.to_string();
+    /// c.wait_until(async move {
+    ///     if let Err(err) = notify(&token, "A new order").await {
+    ///         worker::console_error!("notify: {err}");
+    ///     }
+    /// });
+    /// ```
+    pub fn wait_until(&self, work: impl Future<Output = ()> + 'static) {
+        match self.get::<Arc<worker::Context>>() {
+            Some(ctx) => ctx.wait_until(work),
+            None => spawn_local(work),
+        }
+    }
+}
+
+/// Answers a request with a file of the static assets of the Worker, by the name of their
+/// binding. As `App::not_found` it serves what no route takes, the start page of a single page
+/// app included, which keeps its status `200` there:
+///
+/// ```ignore
+/// app.not_found(|c: Context| workers::assets(c, "ASSETS"));
+/// ```
+///
+/// A method other than `GET` and `HEAD` is answered `404`.
+pub async fn assets(c: Context, binding: &str) -> Result<crate::Response> {
+    if ![hyper::Method::GET, hyper::Method::HEAD].contains(c.method()) {
+        return Err(Error::new(hyper::StatusCode::NOT_FOUND, "not found"));
+    }
+    let files = c.env()?.assets(binding)?;
+    let mut req = c.into_request()?.map(|_| Body::empty());
+    req.extensions_mut().insert(worker::RequestRedirect::Manual);
+    let res = SendFuture::new(files.fetch_request(req)).await?;
+    let mut res = res.map(Body::new);
+    res.extensions_mut().insert(Found);
+    Ok(res)
+}
+
+impl From<worker::Error> for Error {
+    fn from(err: worker::Error) -> Self {
+        Self::internal(err.to_string())
     }
 }

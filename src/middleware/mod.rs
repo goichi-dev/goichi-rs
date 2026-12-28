@@ -33,6 +33,8 @@ pub use jwt::{Algorithm, Claims, Jwt};
 pub use key_auth::KeyAuth;
 pub use logger::Logger;
 pub use ratelimit::{RateLimit, RateLimitStore};
+#[cfg(target_family = "wasm")]
+pub(crate) use ratelimit::{group, too_many};
 pub use request_id::{RequestId, RequestIdValue};
 pub use timeout::Timeout;
 pub use webhook::{Webhook, WebhookScheme};
