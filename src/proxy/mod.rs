@@ -7,14 +7,19 @@ mod balance;
 mod tcp;
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::{Arc, Once, PoisonError, RwLock};
+use std::task::{self, Poll, ready};
 use std::time::Duration;
 
+use bytes::Bytes;
+use hyper::body::{Frame, Incoming, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Request, StatusCode, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use tokio::time::{Instant, Sleep};
 
 #[cfg(feature = "proxy-tls")]
 type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
@@ -28,7 +33,7 @@ pub use tcp::{TcpConn, TcpProxy, TcpProxyBuilder};
 use crate::chain::BoxHandler;
 use crate::context::RequestBody;
 use crate::forwarded::{Cidr, canonical, client_ip, is_trusted};
-use crate::{Body, BoxFuture, Context, Error, Response, Result, RouteInfo};
+use crate::{Body, BoxError, BoxFuture, Context, Error, Response, Result, RouteInfo};
 
 const HOP_BY_HOP: [HeaderName; 8] = [
     header::CONNECTION,
@@ -125,6 +130,7 @@ struct Inner {
     host: Host,
     edit: Option<EditHeaders>,
     timeout: Duration,
+    stream_timeout: Duration,
     retries: usize,
     health: Option<HealthCheck>,
     trusted: Vec<Cidr>,
@@ -141,6 +147,7 @@ pub struct ProxyBuilder {
     host: Host,
     edit: Option<EditHeaders>,
     timeout: Duration,
+    stream_timeout: Duration,
     retries: usize,
     health: Option<HealthCheck>,
     trusted: Vec<Cidr>,
@@ -166,6 +173,7 @@ impl Proxy {
             host: Host::Client,
             edit: None,
             timeout: Duration::from_secs(30),
+            stream_timeout: Duration::from_secs(60),
             retries: 0,
             health: None,
             trusted: Vec::new(),
@@ -362,7 +370,6 @@ impl Proxy {
 
             let active = Active::on(upstream);
             let sent = tokio::time::timeout(inner.timeout, inner.client.request(out)).await;
-            drop(active);
 
             match sent {
                 Ok(Ok(mut res)) => {
@@ -380,12 +387,14 @@ impl Proxy {
                                 )
                                 .await;
                             }
+                            drop(active);
                         });
                         let (parts, _) = res.into_parts();
                         return Ok(Response::from_parts(parts, Body::empty()));
                     }
                     strip_hop_by_hop(res.headers_mut());
-                    return Ok(res.map(Body::new));
+                    let limit = inner.stream_timeout;
+                    return Ok(res.map(|body| Body::new(Answer::new(body, limit, active))));
                 }
                 Ok(Err(err)) => {
                     last = Error::new(StatusCode::BAD_GATEWAY, "upstream unreachable");
@@ -421,6 +430,61 @@ impl Proxy {
             path.insert(0, '/');
         }
         path
+    }
+}
+
+/// The body of an upstream's answer on its way to the client. It counts on
+/// the upstream until it has ended.
+struct Answer {
+    body: Incoming,
+    limit: Duration,
+    silent: Pin<Box<Sleep>>,
+    waiting: bool,
+    active: Active,
+}
+
+impl Answer {
+    fn new(body: Incoming, limit: Duration, active: Active) -> Self {
+        Self {
+            body,
+            limit,
+            silent: Box::pin(tokio::time::sleep(limit)),
+            waiting: false,
+            active,
+        }
+    }
+}
+
+impl hyper::body::Body for Answer {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut task::Context<'_>,
+    ) -> Poll<Option<std::result::Result<Frame<Bytes>, BoxError>>> {
+        let this = &mut *self;
+        if let Poll::Ready(frame) = Pin::new(&mut this.body).poll_frame(cx) {
+            this.waiting = false;
+            return Poll::Ready(frame.map(|f| f.map_err(Into::into)));
+        }
+        if !this.waiting {
+            this.waiting = true;
+            let end = Instant::now() + this.limit;
+            this.silent.as_mut().reset(end);
+        }
+        ready!(this.silent.as_mut().poll(cx));
+        let (address, limit) = (this.active.address(), this.limit);
+        eprintln!("goichi: proxy: cut an answer of {address}, which was silent for {limit:?}");
+        Poll::Ready(Some(Err("the upstream was silent for too long".into())))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 
@@ -482,6 +546,22 @@ impl ProxyBuilder {
         F: Fn(&Context, &mut HeaderMap) + Send + Sync + 'static,
     {
         self.edit = Some(Box::new(edit));
+        self
+    }
+
+    /// How long an upstream may be silent in the middle of an answer before it is cut. Defaults to
+    /// 60 seconds. An event stream that is quiet for longer has to send a comment now and then.
+    /// The time a slow client takes does not count.
+    ///
+    /// # Panics
+    ///
+    /// When `timeout` is zero.
+    pub fn stream_timeout(mut self, timeout: Duration) -> Self {
+        assert!(
+            !timeout.is_zero(),
+            "proxy: stream_timeout must be greater than zero"
+        );
+        self.stream_timeout = timeout;
         self
     }
 
@@ -570,6 +650,7 @@ impl ProxyBuilder {
                 host: self.host,
                 edit: self.edit,
                 timeout: self.timeout,
+                stream_timeout: self.stream_timeout,
                 retries: self.retries,
                 health: self.health,
                 trusted: self.trusted,

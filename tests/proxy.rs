@@ -1,7 +1,7 @@
 mod common;
 
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{send, start};
 use futures_util::{SinkExt, StreamExt};
@@ -649,4 +649,68 @@ async fn a_silent_target_does_not_hold_up_the_checks_of_others() {
     for _ in 0..4 {
         assert_eq!(send(addr, "GET", "/api/x?to=two", &[]).await.status, 200);
     }
+}
+
+/// Answers with the first part of a body, and with the rest after `wait`.
+async fn slow_answers(wait: Duration) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let _ = socket.read(&mut [0; 1024]).await;
+                let head = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n1\r\na\r\n";
+                let _ = socket.write_all(head.as_bytes()).await;
+                for _ in 0..3 {
+                    tokio::time::sleep(wait).await;
+                    let _ = socket.write_all(b"1\r\nb\r\n").await;
+                }
+                let _ = socket.write_all(b"0\r\n\r\n").await;
+                let _ = socket.read(&mut [0; 1024]).await;
+            });
+        }
+    });
+    addr
+}
+
+async fn raw_get(addr: SocketAddr) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let get = "GET /api/x HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n";
+    stream.write_all(get.as_bytes()).await.unwrap();
+    let mut got = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut got)).await;
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+#[tokio::test]
+async fn an_answer_that_falls_silent_is_cut() {
+    for (wait, whole) in [(150, true), (3000, false)] {
+        let up = slow_answers(Duration::from_millis(wait)).await;
+        let proxy = Proxy::builder([url(up)])
+            .stream_timeout(Duration::from_millis(1000))
+            .build();
+        let addr = front(proxy).await;
+        let begun = Instant::now();
+        let got = raw_get(addr).await;
+        assert!(got.contains("\r\na\r\n"), "{got}");
+        assert_eq!(got.ends_with("0\r\n\r\n"), whole, "{got}");
+        assert!(begun.elapsed() < Duration::from_millis(2500), "{wait}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_on_its_way_counts_on_its_upstream() {
+    let slow = slow_answers(Duration::from_millis(400)).await;
+    let quick = upstream("quick").await;
+    let proxy = Proxy::builder([url(slow), url(quick)])
+        .balance(Balance::LeastConn)
+        .build();
+    let addr = front(proxy).await;
+    let first = tokio::spawn(raw_get(addr));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for _ in 0..5 {
+        let res = send(addr, "GET", "/api/x", &[]).await;
+        assert!(res.body.starts_with("quick"), "{}", res.body);
+    }
+    assert!(first.await.unwrap().ends_with("0\r\n\r\n"));
 }

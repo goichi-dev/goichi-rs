@@ -9,8 +9,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use hyper::header::{
     ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH,
-    CONTENT_LOCATION, CONTENT_RANGE, CONTENT_TYPE, ETAG, HOST, HeaderName, HeaderValue,
-    LAST_MODIFIED, STRICT_TRANSPORT_SECURITY, TRAILER, TRANSFER_ENCODING,
+    CONTENT_LOCATION, CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HOST, HeaderName,
+    HeaderValue, LAST_MODIFIED, STRICT_TRANSPORT_SECURITY, TRAILER, TRANSFER_ENCODING,
 };
 #[cfg(not(target_family = "wasm"))]
 use hyper::service::service_fn;
@@ -26,7 +26,7 @@ use tokio::sync::{Semaphore, mpsc};
 
 use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, OnError, answer_error, compose};
 #[cfg(not(target_family = "wasm"))]
-use crate::conn::{ActiveBody, Guarded};
+use crate::conn::{ActiveBody, Guarded, Open, PerIp};
 use crate::conn::{ConnState, Limits};
 use crate::context::{json_error, with_body};
 use crate::docs::Docs;
@@ -49,6 +49,7 @@ const SECURITY_HEADERS: [(&str, &str); 4] = [
     ("referrer-policy", "no-referrer"),
     ("x-xss-protection", "0"),
 ];
+const CONTENT_POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline';";
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RemoteAddr(pub std::net::SocketAddr);
@@ -89,6 +90,16 @@ pub struct Config {
     /// default is 10 000. Open WebSockets are not counted here but for each
     /// route, by `Route::ws_max_connections`.
     pub max_connections: usize,
+    /// The most open connections from one address, WebSockets included; one
+    /// more is closed at once. The addresses of an IPv6 `/64` count as one,
+    /// as in `RateLimit`. The default is `None`, no limit. It looks at the
+    /// connection only, so behind a reverse proxy all clients share the place
+    /// of the proxy.
+    pub max_connections_per_ip: Option<usize>,
+    /// Closes a connection after this many requests, so that clients spread
+    /// again over the instances behind a balancer. The default is `None`, no
+    /// limit.
+    pub max_requests_per_connection: Option<usize>,
     /// How long the requests that are running may go on once the app was
     /// asked to stop. What still runs then is cut and `App::listen` returns
     /// an error. The default is 5 seconds, as goichi's `Listen`; zero cuts
@@ -96,8 +107,11 @@ pub struct Config {
     pub shutdown_timeout: Duration,
     /// Whether every answer gets `X-Content-Type-Options`, `X-Frame-Options`,
     /// `Referrer-Policy` and `X-XSS-Protection`, and over TLS
-    /// `Strict-Transport-Security`. The default is `true`. Turn it off when a
-    /// proxy in front adds them, or when no browser reads the answers.
+    /// `Strict-Transport-Security`. HTML also gets a `Content-Security-Policy`
+    /// that lets a page load from the app itself only, and run no script that
+    /// is written into it. A header the app sets itself stays, so a page that
+    /// needs more sends its own policy. The default is `true`. Turn it off
+    /// when a proxy in front adds them, or when no browser reads the answers.
     pub security_headers: bool,
 }
 
@@ -110,6 +124,8 @@ impl Default for Config {
             write_timeout: Duration::from_secs(60),
             idle_timeout: Duration::from_secs(120),
             max_connections: 10_000,
+            max_connections_per_ip: None,
+            max_requests_per_connection: None,
             shutdown_timeout: Duration::from_secs(5),
             security_headers: true,
         }
@@ -130,6 +146,7 @@ pub struct App {
     security_headers: bool,
     limits: Limits,
     max_connections: usize,
+    max_connections_per_ip: Option<usize>,
     shutdown_timeout: Duration,
     stop: Stop,
     #[cfg(not(target_family = "wasm"))]
@@ -520,7 +537,8 @@ impl App {
     /// # Panics
     ///
     /// When `read_timeout`, `write_timeout`, `idle_timeout` or
-    /// `max_connections` is zero: none of them may be switched off.
+    /// `max_connections` is zero: none of them may be switched off. Also when
+    /// `max_connections_per_ip` or `max_requests_per_connection` is zero.
     pub fn with_config(config: Config) -> Self {
         assert!(
             !config.read_timeout.is_zero(),
@@ -538,13 +556,23 @@ impl App {
             config.max_connections > 0,
             "Config: max_connections must be greater than zero"
         );
+        assert!(
+            config.max_connections_per_ip != Some(0),
+            "Config: max_connections_per_ip must be greater than zero"
+        );
+        assert!(
+            config.max_requests_per_connection != Some(0),
+            "Config: max_requests_per_connection must be greater than zero"
+        );
         Self {
             limits: Limits {
                 read: config.read_timeout,
                 write: config.write_timeout,
                 idle: config.idle_timeout,
+                requests: config.max_requests_per_connection,
             },
             max_connections: config.max_connections,
+            max_connections_per_ip: config.max_connections_per_ip,
             shutdown_timeout: config.shutdown_timeout,
             stop: Stop::new(config.shutdown_timeout),
             router: Router::new(config.routing.strict_slash, config.routing.case_sensitive),
@@ -787,6 +815,7 @@ impl App {
             broker.start()?;
         }
         let slots = Arc::new(Semaphore::new(self.max_connections));
+        let per_ip = self.max_connections_per_ip.map(PerIp::new);
         let limit = self.shutdown_timeout;
         let server = Arc::new(Server::build(self));
         let (open, mut closed) = mpsc::channel(1);
@@ -819,8 +848,15 @@ impl App {
                     }
                 },
             };
+            let place = match &per_ip {
+                None => None,
+                Some(per_ip) => match per_ip.enter(peer.ip()) {
+                    Some(place) => Some(place),
+                    None => continue,
+                },
+            };
             let _ = stream.set_nodelay(true);
-            let open = Some(open.clone());
+            let open = Some(Open::new(open.clone(), place));
             match &tls {
                 None => {
                     let server = server.clone();
@@ -904,7 +940,7 @@ pub(crate) async fn serve_connection<I>(
     io: I,
     peer: std::net::SocketAddr,
     tls: Option<Arc<TlsInfo>>,
-    open: Option<mpsc::Sender<Infallible>>,
+    open: Option<Open>,
 ) where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -914,6 +950,7 @@ pub(crate) async fn serve_connection<I>(
     let io = Guarded::new(io, state.clone());
     let service = service_fn(move |mut req: Request<crate::Inbound>| {
         let active = state.begin();
+        let close = state.is_last_request() && req.version() < Version::HTTP_2;
         let get = req.method() == Method::GET;
         req.extensions_mut().insert(RemoteAddr(peer));
         if let Some(tls) = &tls {
@@ -922,9 +959,12 @@ pub(crate) async fn serve_connection<I>(
         let server = server.clone();
         let state = state.clone();
         async move {
-            let res = server.handle(req, state.clone()).await;
+            let mut res = server.handle(req, state.clone()).await;
             if res.status() == StatusCode::SWITCHING_PROTOCOLS {
                 state.upgrade();
+            } else if close {
+                res.headers_mut()
+                    .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
             }
             let events = get && is_event_stream(&res);
             Ok::<_, Infallible>(res.map(|body| ActiveBody::new(body, active, events)))
@@ -933,12 +973,22 @@ pub(crate) async fn serve_connection<I>(
     let builder = auto::Builder::new(TokioExecutor::new());
     let conn = builder.serve_connection_with_upgrades(TokioIo::new(io), service);
     tokio::pin!(conn);
-    tokio::select! {
+    let stopping = Stopping::new(stop.clone());
+    tokio::pin!(stopping);
+    let used_up = tokio::select! {
         biased;
         _ = conn.as_mut() => return,
-        _ = Stopping::new(stop.clone()) => {}
-    }
+        _ = stopping.as_mut() => false,
+        _ = conn_state.used_up() => true,
+    };
     conn.as_mut().graceful_shutdown();
+    if used_up {
+        tokio::select! {
+            biased;
+            _ = conn.as_mut() => return,
+            _ = stopping => {}
+        }
+    }
     tokio::select! {
         biased;
         _ = conn => {}
@@ -1010,13 +1060,17 @@ impl Server {
                     .expect("OpenAPI document serializes"),
             );
             let page = Bytes::from(docs.page());
+            let policy = HeaderValue::from_str(&docs.policy()).expect("a policy is a header");
             let spec_path = docs.spec_path();
             for (path, content_type, body) in [
                 (spec_path, "application/json", spec),
                 (docs.path.clone(), "text/html; charset=utf-8", page),
             ] {
+                let policy = policy.clone();
                 let handler: BoxHandler = Arc::new(move |_| {
-                    let res = with_body(StatusCode::OK, content_type, body.clone());
+                    let mut res = with_body(StatusCode::OK, content_type, body.clone());
+                    res.headers_mut()
+                        .insert(CONTENT_SECURITY_POLICY, policy.clone());
                     Box::pin(async move { Ok(res) }) as BoxFuture<_>
                 });
                 let id = app.add_route(Some(Method::GET), path, handler, None);
@@ -1105,6 +1159,11 @@ impl Server {
             if let Some(hsts) = hsts {
                 headers.entry(STRICT_TRANSPORT_SECURITY).or_insert(hsts);
             }
+            if is_html(headers) {
+                headers
+                    .entry(CONTENT_SECURITY_POLICY)
+                    .or_insert(HeaderValue::from_static(CONTENT_POLICY));
+            }
         }
         match res.status() {
             StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT => {
@@ -1161,6 +1220,13 @@ impl Server {
             }
         }
     }
+}
+
+fn is_html(headers: &hyper::HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.as_bytes().get(..9))
+        .is_some_and(|kind| kind.eq_ignore_ascii_case(b"text/html"))
 }
 
 /// Makes `Host` name the host of the request target when that has one, as RFC

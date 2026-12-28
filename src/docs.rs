@@ -1,16 +1,31 @@
 use std::collections::HashSet;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use hyper::Method;
 use hyper::header::HeaderName;
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::describe::{Describer, InputDocs, Part, escape as pointer, resolve};
 use crate::input::Content;
 use crate::route::{RouteEntry, RouteInfo, TypedDocs};
 
 const WORK: &str = "x-goichi";
+const SCALAR_JS: &str =
+    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.86.2/dist/browser/standalone.js";
+const SCALAR_JS_HASH: &str =
+    "sha384-YuOZ5jIbldSgSuttNfyeouw1g/AT8JOEM2ghjtTg9JAozxF7Ut4FOSqfQXp3LU33";
+/// Scalar's own services, which take a copy of the API document, stay off.
+const SCALAR_CONFIG: &str = r#"{"showDeveloperTools":"never","agent":{"disabled":true},"hideClientButton":true,"telemetry":false}"#;
+const SWAGGER_CSS: &str = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui.css";
+const SWAGGER_CSS_HASH: &str =
+    "sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc";
+const SWAGGER_JS: &str = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/swagger-ui-bundle.js";
+const SWAGGER_JS_HASH: &str =
+    "sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+";
 /// OpenAPI describes these another way and ignores them as parameters.
 const NOT_PARAMETERS: [&str; 3] = ["accept", "content-type", "authorization"];
 
@@ -230,6 +245,30 @@ impl Docs {
         spec
     }
 
+    /// The `Content-Security-Policy` of the page: its scripts and styles come
+    /// from the app and from where the page loads them.
+    pub(crate) fn policy(&self) -> String {
+        const CDN: &str = "https://cdn.jsdelivr.net";
+        match self.ui {
+            Ui::Scalar => format!(
+                "default-src 'self'; script-src 'self' {CDN}; style-src 'self' {CDN} 'unsafe-inline';"
+            ),
+            Ui::SwaggerUi => {
+                let hash = STANDARD.encode(Sha256::digest(self.swagger_script()));
+                format!(
+                    "default-src 'self'; script-src 'self' {CDN} 'sha256-{hash}'; style-src 'self' {CDN} 'unsafe-inline'; img-src 'self' data:;"
+                )
+            }
+        }
+    }
+
+    fn swagger_script(&self) -> String {
+        let spec = serde_json::Value::from(self.spec_path())
+            .to_string()
+            .replace('<', "\\u003c");
+        format!(r##"window.ui = SwaggerUIBundle({{ url: {spec}, dom_id: "#swagger-ui" }});"##)
+    }
+
     pub(crate) fn page(&self) -> String {
         let title = escape(&self.title);
         let spec = escape(&self.spec_path());
@@ -243,27 +282,30 @@ impl Docs {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
   </head>
   <body>
-    <script id="api-reference" data-url="{spec}"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+    <script id="api-reference" data-url="{spec}" data-configuration='{SCALAR_CONFIG}'></script>
+    <script src="{SCALAR_JS}" integrity="{SCALAR_JS_HASH}" crossorigin="anonymous"></script>
   </body>
 </html>"#
             ),
-            Ui::SwaggerUi => format!(
-                r##"<!doctype html>
+            Ui::SwaggerUi => {
+                let script = self.swagger_script();
+                format!(
+                    r##"<!doctype html>
 <html>
   <head>
     <title>{title}</title>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css" />
+    <link rel="stylesheet" href="{SWAGGER_CSS}" integrity="{SWAGGER_CSS_HASH}" crossorigin="anonymous" />
   </head>
   <body>
     <div id="swagger-ui"></div>
-    <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
-    <script>window.ui = SwaggerUIBundle({{ url: "{spec}", dom_id: "#swagger-ui" }});</script>
+    <script src="{SWAGGER_JS}" integrity="{SWAGGER_JS_HASH}" crossorigin="anonymous"></script>
+    <script>{script}</script>
   </body>
 </html>"##
-            ),
+                )
+            }
         }
     }
 }

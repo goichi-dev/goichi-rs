@@ -1085,7 +1085,7 @@ bodies both ways and passes WebSocket upgrades through, and no other upgrade, su
 default) a request without a body, or whose body middleware has read, is tried on
 another target; `POST` and `PATCH` only when the first could not be connected to, so
 that nothing is done twice. An unreachable upstream gives `502`, a
-slow one `504`. With the `proxy-tls` feature, `https://` targets work too,
+slow one `504`, and one that falls silent in the middle of an answer is cut after `stream_timeout` (60 s). With the `proxy-tls` feature, `https://` targets work too,
 verified against the system's root certificates, or against your own
 `rustls::ClientConfig` passed to `tls_config` (a private CA, client
 certificates); without it an `https://` target panics at `build`.
@@ -1329,6 +1329,26 @@ let app = App::with_config(Config {
   server stop accepting until a connection closes. Open WebSockets are counted
   for each route instead (`ws_max_connections`), so they cannot use it up.
 - None of them can be switched off: a zero value panics in `App::with_config`.
+- `max_connections_per_ip` (off by default) closes the connections of one address above that number, open WebSockets
+  included. Leave it off behind a reverse proxy, where all clients come from one address.
+- `max_requests_per_connection` (off by default) closes a connection after that many requests.
+
+## Security headers
+
+Every answer gets `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `X-XSS-Protection`, and HTML gets
+`Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline';` as well: a page loads files of the app itself only, and a script
+that got into the page as text does not run. A page that needs more, such as fonts or images of another site, sends a policy of its own, which stays:
+
+```rust
+app.wrap(|c: Context, next: Next| async move {
+    let mut res = next.run(c).await;
+    let policy = "default-src 'self'; img-src 'self' https://images.example";
+    res.headers_mut().insert("content-security-policy", HeaderValue::from_static(policy));
+    Ok(res)
+});
+```
+
+`Config::security_headers` turns all of them off.
 
 ## Stopping the server
 

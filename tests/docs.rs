@@ -1,9 +1,12 @@
 mod common;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use common::{send, start};
 use goichi::schemars::JsonSchema;
 use goichi::{App, Context, Docs, Response, Result, StatusCode};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 #[derive(JsonSchema)]
 #[allow(dead_code)]
@@ -91,6 +94,17 @@ async fn serves_the_page_and_honours_options() {
         Some("text/html; charset=utf-8")
     );
     assert!(page.body.contains("swagger-ui"));
+    assert_eq!(page.body.matches("integrity=\"sha384-").count(), 2);
+    let script = page.body.rsplit_once("<script>").unwrap().1;
+    let script = script.split_once("</script>").unwrap().0;
+    let hash = STANDARD.encode(Sha256::digest(script));
+    let policy = page.header("content-security-policy").unwrap();
+    assert!(
+        policy.contains(&format!(
+            "script-src 'self' https://cdn.jsdelivr.net 'sha256-{hash}';"
+        )),
+        "{policy}"
+    );
     assert!(page.body.contains("/reference/openapi.json"));
 
     let spec: Value =

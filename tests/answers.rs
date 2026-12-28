@@ -11,7 +11,7 @@ use goichi::middleware::{
     AllowedHosts, BasicAuth, BasicUser, Cache, Compress, Cors, Csrf, Jwt, KeyAuth, RateLimit,
     Timeout,
 };
-use goichi::{App, Context, Error, Next, Reply, Response, Result, StatusCode};
+use goichi::{App, Config, Context, Error, Next, Reply, Response, Result, StatusCode};
 use serde_json::json;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
@@ -352,4 +352,44 @@ async fn a_cache_keeps_nothing_of_a_client_that_was_let_in() {
         }
         assert_eq!(send(addr, "GET", "/me", &[]).await.status, 401);
     }
+}
+
+#[tokio::test]
+async fn html_gets_a_content_security_policy() {
+    fn pages(config: Config) -> App {
+        let mut app = App::with_config(config);
+        app.get("/page", |c: Context| async move {
+            c.status(StatusCode::OK)
+                .body("Text/HTML; charset=utf-8", "<p>")
+        });
+        app.get("/own", |c: Context| async move {
+            let mut res = c.status(StatusCode::OK).body("text/html", "<p>")?;
+            res.headers_mut()
+                .insert("content-security-policy", "default-src *".parse().unwrap());
+            Ok(res)
+        });
+        app.get("/text", |c: Context| async move { c.text("<p>") });
+        app
+    }
+    let policy = "content-security-policy";
+    let addr = start(pages(Config::default())).await;
+    for (path, want) in [
+        (
+            "/page",
+            Some("default-src 'self'; style-src 'self' 'unsafe-inline';"),
+        ),
+        ("/own", Some("default-src *")),
+        ("/text", None),
+        ("/none", None),
+    ] {
+        let res = send(addr, "GET", path, &[]).await;
+        assert_eq!(res.header(policy), want, "{path}");
+    }
+    let addr = start(pages(Config {
+        security_headers: false,
+        ..Config::default()
+    }))
+    .await;
+    let res = send(addr, "GET", "/page", &[]).await;
+    assert_eq!(res.header(policy), None);
 }

@@ -181,7 +181,8 @@ password, count in D1 too.
 
 ## Static files
 
-`workers::assets` answers with the static assets of the Worker. As `not_found` it serves a single page app next to the API:
+`workers::assets` answers with the static assets of the Worker. HTML gets a `Content-Security-Policy` that permits the app's own files only; set your own
+header for pages that load fonts, images or scripts from elsewhere. As `not_found` it serves a single page app next to the API:
 
 ```toml
 [assets]

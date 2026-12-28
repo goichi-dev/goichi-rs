@@ -39,7 +39,9 @@ Bugs in hyper or tokio themselves belong to those projects; report them there.
 
 - A panicking handler is caught and answered with a generic `500`.
 - `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and
-  `X-XSS-Protection` are set on every response unless the handler set them.
+  `X-XSS-Protection` are set on every response unless the handler set them, and
+  HTML gets a `Content-Security-Policy` that permits the app's own files only.
+- The pages of the API reference load their scripts from a CDN by version and hash.
 - Request bodies read through `Context` are capped at 4 MiB by default
   (`Config::body_limit`).
 - Errors without a `4xx` status are logged on the server and returned to the

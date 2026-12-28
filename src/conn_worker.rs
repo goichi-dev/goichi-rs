@@ -8,6 +8,7 @@ pub(crate) struct Limits {
     pub(crate) read: Duration,
     pub(crate) write: Duration,
     pub(crate) idle: Duration,
+    pub(crate) requests: Option<usize>,
 }
 
 pub(crate) struct ConnState;
