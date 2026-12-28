@@ -33,14 +33,16 @@ pub async fn verify_pbkdf2(
     Ok(expected.len() == got.len() && std::hint::black_box(differ) == 0)
 }
 
-async fn derive(password: &[u8], salt: &[u8], iterations: u32) -> Result<Vec<u8>, JsValue> {
+/// Calls a method of `crypto.subtle`.
+pub(crate) async fn subtle(name: &str, args: &Array) -> Result<JsValue, JsValue> {
     let crypto = Reflect::get(&js_sys::global(), &"crypto".into())?;
     let subtle = Reflect::get(&crypto, &"subtle".into())?;
-    let call = async |name: &str, args: &Array| -> Result<JsValue, JsValue> {
-        let method: Function = Reflect::get(&subtle, &name.into())?.dyn_into()?;
-        let promise: Promise = method.apply(&subtle, args)?.dyn_into()?;
-        JsFuture::from(promise).await
-    };
+    let method: Function = Reflect::get(&subtle, &name.into())?.dyn_into()?;
+    let promise: Promise = method.apply(&subtle, args)?.dyn_into()?;
+    JsFuture::from(promise).await
+}
+
+async fn derive(password: &[u8], salt: &[u8], iterations: u32) -> Result<Vec<u8>, JsValue> {
     let uses = Array::of1(&"deriveBits".into());
     let args = Array::of5(
         &"raw".into(),
@@ -49,7 +51,7 @@ async fn derive(password: &[u8], salt: &[u8], iterations: u32) -> Result<Vec<u8>
         &false.into(),
         &uses,
     );
-    let key = call("importKey", &args).await?;
+    let key = subtle("importKey", &args).await?;
     let how = Object::new();
     for (name, value) in [
         ("name", JsValue::from("PBKDF2")),
@@ -59,6 +61,6 @@ async fn derive(password: &[u8], salt: &[u8], iterations: u32) -> Result<Vec<u8>
     ] {
         Reflect::set(&how, &name.into(), &value)?;
     }
-    let bits = call("deriveBits", &Array::of3(&how, &key, &256.into())).await?;
+    let bits = subtle("deriveBits", &Array::of3(&how, &key, &256.into())).await?;
     Ok(Uint8Array::new(&bits).to_vec())
 }

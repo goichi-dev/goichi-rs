@@ -17,6 +17,8 @@ mod limiter;
 mod password;
 
 pub use limiter::RateLimiter;
+#[cfg(feature = "jwt-keys")]
+pub(crate) use password::subtle;
 pub use password::{pbkdf2, verify_pbkdf2};
 
 pub use worker;

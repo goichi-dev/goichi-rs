@@ -295,7 +295,8 @@ In a scheduled event there is no `Context`: use `Db::new(env.d1("DB")?)`.
 - `App::listen`, `ws`, `sse`, `pubsub`, `Compress`, `send_file`, `download`, `save_upload` and `App::test` do not exist there.
   Cloudflare compresses answers itself, and `send_embedded` sends files that were compiled in. Any other stream works
   with `Body::new`.
-- The features `tls`, `autotls`, `proxy`, `mqtt`, `httpclient-tls`, `grpc`, `connect` and `mcp` do not compile there. `graphql` and `httpclient` do.
+- The features `tls`, `autotls`, `proxy`, `mqtt`, `httpclient-tls`, `grpc`, `connect` and `mcp` do not compile there. `graphql`, `httpclient` and
+  `jwt-keys` do; there `Jwt` checks public keys with the WebCrypto of the runtime.
 
 ## CPU time and size
 

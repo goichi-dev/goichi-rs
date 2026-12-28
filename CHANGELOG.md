@@ -35,6 +35,9 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - `Logger::to` hands each request to a function of yours, such as for a log in JSON; `skip_paths` and `skip` leave
   requests out.
 - `Jwt` checks `issuer` and `audience`, allows a `leeway`, and reads the token from another `header` or a `cookie`.
+- **`Jwt` checks tokens of an identity provider** with its public keys, with the new feature `jwt-keys`: `Jwt::public_key`
+  and `public_keys` with keys from PEM or JWK, and `Jwt::jwks` with the key set at a URL, which follows the provider
+  when it changes keys. RSA, ECDSA and Ed25519, on a server and in a Worker. `Jwt::check` is `verify` for both kinds of key.
 - `Cors::allow_origin_fn` decides on origins that are not listed, and `expose_headers` lets a page read more headers.
 - `Inbound` names the type of a request body, for the `tower` services behind `App::mount`.
 

@@ -2,6 +2,7 @@
 
 #[cfg(target_family = "wasm")]
 mod d1;
+mod keys;
 mod out;
 #[cfg(not(target_family = "wasm"))]
 mod upstream;
@@ -256,6 +257,9 @@ fn options(app: &mut App) {
         let line = LAST_LOG.lock().unwrap().clone();
         c.text(line)
     });
+    app.get("/signed", |c: Context| async move { c.text("let in") })
+        .wrap(keys::known().issuer("https://id.test").audience("shop"));
+    app.get("/keyset", keys::keyset);
     let metrics = Prometheus::new();
     app.get("/counted/:id", |c: Context| async move {
         match c.param("id").as_deref() {

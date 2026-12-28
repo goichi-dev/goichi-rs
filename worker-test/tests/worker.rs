@@ -798,6 +798,55 @@ fn serves_assets(s: &Servers) {
     );
 }
 
+fn checks_public_keys(s: &Servers) {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/jwt/vectors.json")).unwrap();
+    let from = escape(&format!("http://{}/jwks.json", s.upstream));
+    let fetch = |token: &str| format!("/keyset?from={from}&token={token}");
+    let tokens = |of: &str| -> Vec<String> {
+        let all = v[of].as_object().unwrap().values();
+        all.map(|t| t.as_str().unwrap().to_owned()).collect()
+    };
+    std::thread::scope(|t| {
+        for token in tokens("tokens") {
+            t.spawn(move || {
+                let r = get(s.worker, &fetch(&token), &[]);
+                check!(r.text() == "ichi", "key set: {} {}", r.code, r.text());
+            });
+        }
+    });
+    let mut wrong = tokens("refused");
+    for token in tokens("tokens") {
+        let auth = format!("Authorization: Bearer {token}");
+        let r = get(s.worker, "/signed", &[&auth]);
+        check!(r.text() == "let in", "public key: {} {}", r.code, r.text());
+        same(s, "GET", "/signed", b"", &[&auth]);
+        same(s, "GET", &fetch(&token), b"", &[]);
+        let (signed, signature) = token.rsplit_once('.').unwrap();
+        let first = if signature.starts_with('B') { "C" } else { "B" };
+        wrong.push(format!("{signed}.{first}{}", &signature[1..]));
+        wrong.push(format!("{signed}."));
+    }
+    for token in wrong {
+        let auth = format!("Authorization: Bearer {token}");
+        let r = get(s.worker, "/signed", &[&auth]);
+        check!(r.code == 401, "a wrong token: {} {token}", r.code);
+        same(s, "GET", "/signed", b"", &[&auth]);
+    }
+    let r = get(
+        s.worker,
+        &fetch(v["refused"]["unknown kid"].as_str().unwrap()),
+        &[],
+    );
+    check!(r.code == 401, "an unknown key: {}", r.code);
+    let n = get(s.upstream, "/jwks-fetched", &[]);
+    check!(
+        n.text() == "2",
+        "the key set was fetched {} times",
+        n.text()
+    );
+}
+
 fn hashes_passwords(s: &Servers) {
     let r = get(s.worker, "/worker/password", &[]);
     let want = concat!(
@@ -921,6 +970,7 @@ fn main() {
         limits_with_a_binding(&servers);
         serves_assets(&servers);
         hashes_passwords(&servers);
+        checks_public_keys(&servers);
         survives_a_panic(&servers);
         logs_what_went_wrong();
     } else {

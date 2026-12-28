@@ -3,6 +3,12 @@
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use std::time::{Instant, SystemTime, UNIX_EPOCH};
+#[cfg(all(
+    not(target_family = "wasm"),
+    feature = "jwt-keys",
+    feature = "httpclient"
+))]
+pub(crate) use tokio::time::sleep;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use tokio::time::timeout;
 
@@ -39,4 +45,9 @@ pub(crate) async fn timeout<F: Future>(
         Either::Left((output, _)) => Ok(output),
         Either::Right(_) => Err(()),
     }
+}
+
+#[cfg(all(target_family = "wasm", feature = "jwt-keys", feature = "httpclient"))]
+pub(crate) async fn sleep(time: std::time::Duration) {
+    worker::send::SendFuture::new(worker::Delay::from(time)).await;
 }

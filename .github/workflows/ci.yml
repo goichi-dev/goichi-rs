@@ -129,7 +129,7 @@ jobs:
 
       - name: clippy
         run: |
-          cargo clippy --target wasm32-unknown-unknown --features d1,graphql,httpclient --locked -- -D warnings
+          cargo clippy --target wasm32-unknown-unknown --features d1,graphql,httpclient,jwt-keys --locked -- -D warnings
           cd worker-test
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings

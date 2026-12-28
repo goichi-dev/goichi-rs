@@ -36,8 +36,8 @@ already trusts. goichi-rs adds the layer on top.
 - Middleware as plain `async fn(Context, Next)`, on the app, on route groups
   and on single routes. App middleware also sees `404`, `405` and `OPTIONS`
   answers, and errors and panics are already responses when they reach it.
-- Built-in middleware: `Jwt` (HMAC only, `exp` required, `no_auth` routes
-  exempt), `KeyAuth` and `BasicAuth` (compared in constant time), `Csrf` (no tokens),
+- Built-in middleware: `Jwt` (HMAC, or the public keys of an identity
+  provider with the feature `jwt-keys`; `exp` required, `no_auth` routes exempt), `KeyAuth` and `BasicAuth` (compared in constant time), `Csrf` (no tokens),
   `Cors` (no origin allowed until listed; preflight answered before
   auth), `RequestId`, `Logger` (a line, or a record for a log of your own), `Prometheus`, `ETag`, `Favicon`, `RateLimit` (per client address, spoofed
   forwarding headers ignored, bounded memory), `Timeout` (streams keep
@@ -287,6 +287,28 @@ $ curl -H "Authorization: Bearer $TOKEN" localhost:3000/me
   plain; anything else is replaced, so it cannot inject text into logs.
 
 The full program is [`examples/auth.rs`](examples/auth.rs).
+
+### Tokens of an identity provider
+
+With the feature `jwt-keys`, `Jwt` checks tokens that a provider signed with its private key: RSA (`RS*`, `PS*`), ECDSA
+(`ES*`) and Ed25519. `Jwt::jwks` fetches the provider's key set and needs `httpclient-tls` on a server, `httpclient` in a
+Worker:
+
+```rust
+let jwt = Jwt::jwks("https://auth.example.com/.well-known/jwks.json")
+    .issuer("https://auth.example.com/")
+    .audience("my-api");
+app.wrap(jwt);
+```
+
+- **Set `audience`.** A provider signs the tokens of all its applications with the same keys, so without it a token
+  for another application gets in.
+- The set is fetched for the first token, again after an hour, and when a token names a key it does not hold, but at most
+  once a minute. When the provider does not answer, the keys held stay in use.
+- `Jwt::public_key(PublicKey::from_pem(pem)?)` takes a key you have, `Jwt::public_keys` several by their `kid`.
+- A key accepts the algorithms of its kind only, so a token signed by HMAC with the public key as secret is refused.
+- A provider inside your network needs `jwks_client` with a client whose `allow_networks` names it.
+- `jwt.check(&token).await` checks a token outside the middleware; `verify` and `sign` are for a secret.
 
 ### Rate limiting, timeouts and compression
 
