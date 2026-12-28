@@ -14,7 +14,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `App::into_worker` and `workers::Worker`. Routes, middleware, sessions, streams and GraphQL answer
   as they do on a server; what needs a socket does not compile there. See `docs/workers.md`.
 - **Request checks**: `#[derive(Validate)]` with rules on the fields, such as `#[validate(required, max = 100)]`, and
-  `Context::bind`, which reads a JSON body and answers one that breaks a rule with `422`. The rules and their
+  `Context::bind`, which reads a JSON body or a form and answers one that breaks a rule with `422`;
+  `Context::bind_query` does the same for the query string. The rules and their
   messages are those of goichi in Go; a rule that does not exist or does not fit its field does not compile. The
   derive macro comes from the new crate `goichi-macros`. See `goichi::validate`.
 - `Inbound` names the type of a request body, for the `tower` services behind `App::mount`.

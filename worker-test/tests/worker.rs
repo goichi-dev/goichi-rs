@@ -14,6 +14,7 @@ use worker_test::{BIG, MAX_BODY, SECRET};
 
 const LOG: &str = "build/wrangler.log";
 const JSON: &str = "Content-Type: application/json";
+const FORM: &str = "Content-Type: application/x-www-form-urlencoded";
 const NOISE: [&str; 7] = [
     "date",
     "server",
@@ -176,6 +177,9 @@ fn answers_as_a_server(s: &Servers) {
         ("/", &[]),
         ("/none", &[]),
         ("/order", &[]),
+        ("/order?item=tea&count=2", &[]),
+        ("/order?item=tea&count=0", &[]),
+        ("/order?item=tea&count=%00", &[]),
         ("/echo/a%20b?q=1%262", &[]),
         ("/echo/%E0%B9%84%E0%B8%97%E0%B8%A2?q=%E0%B8%81", &[]),
         ("/echo/a+b?q=a+b", &[]),
@@ -250,7 +254,7 @@ fn answers_as_a_server(s: &Servers) {
     same(s, "OPTIONS", "/cors", b"", &preflight);
     same(s, "OPTIONS", "/admin/data", b"", &preflight);
     let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n)).into_bytes();
-    let form = ["Content-Type: application/x-www-form-urlencoded"];
+    let form = [FORM];
     let multipart = ["Content-Type: multipart/form-data; boundary=b"];
     let part = b"--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--b--\r\n";
     let query = br#"{"query":"{ hello(name: \"ichi\") }"}"#;
@@ -259,6 +263,8 @@ fn answers_as_a_server(s: &Servers) {
         ("/order", br#"{"item":"tea","count":"two"}"#, &[JSON]),
         ("/order", br#"{"count":99}"#, &[JSON]),
         ("/order", br#"{"item":"","count":100}"#, &[JSON]),
+        ("/order", b"item=t%20a&count=2", &[FORM]),
+        ("/order", b"item=tea&count=x", &[FORM]),
         ("/order", b"{bad", &[JSON]),
         ("/order", b"", &[JSON]),
         ("/any", &deep(100), &[JSON]),

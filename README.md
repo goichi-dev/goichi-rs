@@ -611,6 +611,29 @@ The rules are `required`, `omitempty`, `email`, `url`, `uuid`, `numeric`, `alpha
 that makes no sense for the type of its field, is a compile error. An empty string passes the rules for a form, such as
 `email` and `one_of`: add `required` when there has to be a value.
 
+`bind` reads a `multipart/form-data` or `application/x-www-form-urlencoded` body as a form and any other as
+JSON, and `c.bind_query()` reads the query string:
+
+```rust
+#[derive(serde::Deserialize, Validate)]
+struct Search {
+    #[validate(required, max = 100)]
+    text: String,
+    #[validate(gte = 1)]
+    page: Option<u32>,          // left out or empty: None
+    #[serde(default)]
+    tag: Vec<String>,           // ?tag=a&tag=b
+}
+
+app.get("/search", |c: Context| async move {
+    let search: Search = c.bind_query()?;
+    c.text(search.text)
+});
+```
+
+A field a client may leave out is an `Option` or has `#[serde(default)]`; a box that is not ticked in a browser is
+left out. A value of the wrong type is a `400` that names the field. Files are read with `c.form_file()`.
+
 A type that holds rules is checked wherever it is a field, also in an `Option`, a list or a map. For a rule of
 your own, such as an end that has to be after a start, implement `Validate` by hand. `value.validate()` checks a value that did not come from
 a body, and `c.bind_json()` reads one without checking it. With `#[derive(JsonSchema)]` on the same struct the API

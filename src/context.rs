@@ -7,7 +7,7 @@ use crate::middleware::{Private, PrivateSeen};
 use crate::router::Params;
 #[cfg(not(target_family = "wasm"))]
 use crate::upload::UploadRules;
-use crate::upload::{Form, FormFile};
+use crate::upload::{Form, FormFile, MAX_FIELDS};
 use crate::{Body, Error, Response, Result, RouteInfo, Validate};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Limited};
@@ -221,11 +221,39 @@ impl Context {
         serde_json::from_slice(&bytes).map_err(|_| Error::bad_request("invalid JSON body"))
     }
 
-    /// Reads the request body as JSON into `T` and checks its rules; see
-    /// `goichi::validate`. A body that cannot be read fails with `400`, and one that
-    /// breaks a rule with `422` and the list of what is wrong.
+    /// Reads the request body into `T` and checks its rules; see `goichi::validate`. A
+    /// body that cannot be read fails with `400`, and one that breaks a rule with `422`
+    /// and the list of what is wrong.
+    ///
+    /// A `multipart/form-data` or `application/x-www-form-urlencoded` body is read as a form and
+    /// any other as JSON. In a form, a field that is sent empty is `None` for an `Option`, a list takes every value of a
+    /// repeated field, and a field that may be left out needs `Option` or `#[serde(default)]`: a browser sends nothing for a box
+    /// that is not ticked. Files are not read into `T`; get them with `form_file`.
     pub async fn bind<T: DeserializeOwned + Validate>(&mut self) -> Result<T> {
-        let value: T = self.bind_json().await?;
+        let is_form = self
+            .header(CONTENT_TYPE.as_str())
+            .is_some_and(crate::upload::is_form);
+        let value: T = if is_form {
+            let form = self.form().await?;
+            crate::values::read(form.pairs().map(|(k, v)| (k.into(), v.into())))?
+        } else {
+            self.bind_json().await?
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    /// Reads the query string into `T` and checks its rules, as `bind` does for a form.
+    pub fn bind_query<T: DeserializeOwned + Validate>(&self) -> Result<T> {
+        let query = self.parts.uri.query().unwrap_or("");
+        let pairs = query.split('&').filter(|pair| !pair.is_empty());
+        if pairs.clone().count() > MAX_FIELDS {
+            return Err(Error::bad_request("too many query parameters"));
+        }
+        let value: T = crate::values::read(pairs.map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode_form(key).into(), decode_form(value).into())
+        }))?;
         value.validate()?;
         Ok(value)
     }

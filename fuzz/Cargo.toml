@@ -69,3 +69,10 @@ path = "fuzz_targets/hosts.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "form"
+path = "fuzz_targets/form.rs"
+test = false
+doc = false
+bench = false

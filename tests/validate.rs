@@ -348,3 +348,214 @@ fn the_api_reference_reads_the_same_attributes() {
     assert_eq!(schema["required"], serde_json::json!(["name"]));
     assert_eq!(schema["properties"]["mail"]["format"], "email");
 }
+
+#[derive(Validate, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Search {
+    #[validate(required, max = 5)]
+    text: String,
+    #[validate(gte = 1)]
+    page_no: Option<u8>,
+    #[serde(default)]
+    #[validate(max = 2)]
+    tag: Vec<i64>,
+    #[serde(default)]
+    exact: bool,
+    #[validate(min = 1, max = 100)]
+    price: Option<f64>,
+    sort: Option<Sort>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Sort {
+    Up,
+    Down,
+}
+
+const SEARCHES: [(&str, u16, &str); 19] = [
+    (
+        "text=a",
+        200,
+        r#"{"text":"a","pageNo":null,"tag":[],"exact":false,"price":null,"sort":null}"#,
+    ),
+    (
+        "text=%E0%B8%81+b&pageNo=2&tag=1&tag=-2&exact=true&price=1.5&sort=down&other=x",
+        200,
+        r#"{"text":"ก b","pageNo":2,"tag":[1,-2],"exact":true,"price":1.5,"sort":"down"}"#,
+    ),
+    (
+        "text=a&pageNo=&price=&sort=",
+        200,
+        r#"{"text":"a","pageNo":null,"tag":[],"exact":false,"price":null,"sort":null}"#,
+    ),
+    (
+        "text=a&text=b",
+        200,
+        r#"{"text":"a","pageNo":null,"tag":[],"exact":false,"price":null,"sort":null}"#,
+    ),
+    (
+        "text=",
+        422,
+        r#"{"error":"validation failed: text is required"}"#,
+    ),
+    ("", 400, r#"{"error":"missing field text"}"#),
+    ("Text=a", 400, r#"{"error":"missing field text"}"#),
+    (
+        "text=a&pageNo=0",
+        422,
+        r#"{"error":"validation failed: pageNo must be >= 1"}"#,
+    ),
+    (
+        "text=a&pageNo=256",
+        400,
+        r#"{"error":"invalid value for field pageNo"}"#,
+    ),
+    (
+        "text=a&pageNo=-1",
+        400,
+        r#"{"error":"invalid value for field pageNo"}"#,
+    ),
+    (
+        "text=a&pageNo=%3Cscript%3E",
+        400,
+        r#"{"error":"invalid value for field pageNo"}"#,
+    ),
+    (
+        "text=a&tag=1&tag=x",
+        400,
+        r#"{"error":"invalid value for field tag"}"#,
+    ),
+    (
+        "text=a&tag=1&tag=2&tag=3",
+        422,
+        r#"{"error":"validation failed: tag must have at most 2 items"}"#,
+    ),
+    (
+        "text=a&exact=yes",
+        400,
+        r#"{"error":"invalid value for field exact"}"#,
+    ),
+    (
+        "text=a&exact=",
+        400,
+        r#"{"error":"invalid value for field exact"}"#,
+    ),
+    (
+        "text=a&price=NaN",
+        422,
+        r#"{"error":"validation failed: price must be >= 1; price must be <= 100"}"#,
+    ),
+    (
+        "text=a&price=inf",
+        422,
+        r#"{"error":"validation failed: price must be <= 100"}"#,
+    ),
+    (
+        "text=a&sort=left",
+        400,
+        r#"{"error":"invalid value for field sort"}"#,
+    ),
+    (
+        "text=a&&=&=x&%00=1",
+        200,
+        r#"{"text":"a","pageNo":null,"tag":[],"exact":false,"price":null,"sort":null}"#,
+    ),
+];
+
+fn search_app() -> App {
+    let mut app = App::new();
+    app.get("/", |c: Context| async move {
+        c.json(&c.bind_query::<Search>()?)
+    });
+    app.post("/", |mut c: Context| async move {
+        let search: Search = c.bind().await?;
+        c.json(&search)
+    });
+    app
+}
+
+#[tokio::test]
+async fn a_query_and_a_form_are_read_the_same_way() {
+    let mut app = search_app();
+    for (text, status, answer) in SEARCHES {
+        let query = Request::get(format!("/?{text}"))
+            .body(String::new())
+            .unwrap();
+        let form = Request::post("/?text=from-the-url&pageNo=9")
+            .header(
+                "content-type",
+                "application/x-www-form-urlencoded; charset=utf-8",
+            )
+            .body(text.to_owned())
+            .unwrap();
+        for (kind, request) in [("query", query), ("form", form)] {
+            let got = app.test(request).await.unwrap();
+            assert_eq!(got.body(), answer, "{kind} {text}");
+            assert_eq!(got.status(), status, "{kind} {text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_multipart_form_is_read_without_its_files() {
+    let mut app = search_app();
+    let part = |name: &str, more: &str, value: &str| {
+        format!("--b\r\nContent-Disposition: form-data; name=\"{name}\"{more}\r\n\r\n{value}\r\n")
+    };
+    for (parts, status) in [
+        (part("text", "", "a") + &part("tag", "", "7"), 200),
+        (part("text", "; filename=\"x\"", "a"), 400),
+    ] {
+        let request = Request::post("/")
+            .header("content-type", "multipart/form-data; boundary=b")
+            .body(parts + "--b--\r\n")
+            .unwrap();
+        let got = app.test(request).await.unwrap();
+        assert_eq!(
+            got.status(),
+            status,
+            "{}",
+            String::from_utf8_lossy(got.body())
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_query_of_countless_parameters_is_refused() {
+    let mut app = search_app();
+    let request = |n: usize| {
+        Request::get(format!("/?text=a{}", "&a".repeat(n)))
+            .body(String::new())
+            .unwrap()
+    };
+    assert_eq!(app.test(request(9_999)).await.unwrap().status(), 200);
+    assert_eq!(app.test(request(10_000)).await.unwrap().status(), 400);
+}
+
+#[tokio::test]
+async fn a_name_from_the_client_is_shown_only_when_it_is_short_and_plain() {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Counts(HashMap<String, u8>);
+    impl Validate for Counts {
+        fn check(&self, _: &mut Checker) {}
+    }
+    let mut app = App::new();
+    app.get("/", |c: Context| async move {
+        let counts: Counts = c.bind_query()?;
+        c.text(counts.0.len().to_string())
+    });
+    let long = "n".repeat(65);
+    for (query, answer) in [
+        ("a=1&b=2", "2"),
+        ("a=x", r#"{"error":"invalid value for field a"}"#),
+        ("a%0Ab=x", r#"{"error":"invalid value"}"#),
+        (&*format!("{long}=x"), r#"{"error":"invalid value"}"#),
+    ] {
+        let request = Request::get(format!("/?{query}"))
+            .body(String::new())
+            .unwrap();
+        assert_eq!(app.test(request).await.unwrap().body(), answer);
+    }
+}

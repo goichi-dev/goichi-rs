@@ -2,6 +2,8 @@
 //! `fuzz/` call these with libFuzzer; `cargo test` calls them with a few
 //! random inputs. Not part of the API: built for tests and fuzzing only.
 
+use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,14 +15,17 @@ use hyper::header::{ACCEPT_ENCODING, COOKIE, HeaderMap, HeaderValue};
 use hyper::{Method, Uri};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use serde::de::DeserializeOwned;
+
 use crate::app::{Server, serve_connection};
+use crate::context::decode_form;
 use crate::file::{ByteRange, attachment, clean_name, parse_range};
 use crate::forwarded::{Cidr, canonical, client_ip};
 use crate::middleware::{AllowedHosts, Jwt, cache, compress, idempotency};
 use crate::path::normalize;
 use crate::redirect::{check_external_url, check_local_path};
 use crate::router::{Router, decode};
-use crate::{App, Config, Context, session};
+use crate::{App, Config, Context, session, values};
 
 const PEER: &str = "192.0.2.1:1234";
 const HOST: &str = "good.example";
@@ -62,6 +67,55 @@ pub fn path(data: &[u8]) {
         let plain = value.is_ascii_alphanumeric() || b"-._~/".contains(&value);
         assert!(!plain, "an escape that hides a plain character");
     }
+}
+
+/// A form is read into a type as a plain search for each name says, and never with a value
+/// the type does not have.
+pub fn form(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let pairs: Vec<(String, String)> = text
+        .split('&')
+        .take(200)
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode_form(name), decode_form(value))
+        })
+        .collect();
+    let mut lists: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, value) in &pairs {
+        lists.entry(name.clone()).or_default().push(value.clone());
+    }
+    reads_as(&pairs, &lists, |values| Some(values.to_vec()));
+    reads_as(&pairs, &lists, |values| Some(values[0].clone()));
+    reads_as(&pairs, &lists, |values| values[0].parse::<u8>().ok());
+    reads_as(&pairs, &lists, |values| {
+        if values.iter().all(String::is_empty) {
+            return Some(None);
+        }
+        values[0].parse::<i64>().ok().map(Some)
+    });
+    reads_as(&pairs, &lists, |values| match values[0].as_str() {
+        "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
+        "0" | "f" | "F" | "false" | "FALSE" | "False" => Some(false),
+        _ => None,
+    });
+}
+
+fn reads_as<T: DeserializeOwned + PartialEq + Debug>(
+    pairs: &[(String, String)],
+    lists: &BTreeMap<String, Vec<String>>,
+    want: impl Fn(&[String]) -> Option<T>,
+) {
+    let want: Option<BTreeMap<String, T>> = lists
+        .iter()
+        .map(|(name, values)| Some((name.clone(), want(values)?)))
+        .collect();
+    let got = values::read(pairs.iter().map(|(k, v)| (k.into(), v.into())));
+    if let Err(err) = &got {
+        assert_eq!(err.status(), 400, "a form nobody can send right");
+        assert!(err.message().len() < 100, "a long answer");
+    }
+    assert_eq!(got.ok(), want, "a form read in another way");
 }
 
 /// The router picks what a plain search over all routes picks: the first by
@@ -399,6 +453,7 @@ mod tests {
         b"OPTIONS /a HTTP/1.1\r\nHost: x\r\nAccess-Control-Request-Method: GET\r\n\r\nGET /open HTTP/1.1\r\n\r\n",
         b"POST /open?a=1 HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n3\r\na=b\r\n0\r\n\r\n",
         b"POST /open HTTP/1.1\r\nHost: x\r\nContent-Length: 58\r\nContent-Type: multipart/form-data; boundary=B\r\nCookie: a=\"1\r\n\r\n--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--B--\r\n",
+        b"n=1&n=2&b=true&%6e=-9&a+b=%E0%B8%81&=&c&n=",
         b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0",
     ];
 
@@ -457,6 +512,11 @@ mod tests {
     #[test]
     fn paths_hold() {
         run(path);
+    }
+
+    #[test]
+    fn forms_agree() {
+        run(form);
     }
 
     #[test]

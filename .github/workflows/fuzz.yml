@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Two targets in each job, so that all end together. A run fails when a target is
+  # At most two targets in each job, so that all end together. A run fails when a target is
   # missing here. Leave a target in its part, where its corpus is.
   fuzz:
     runs-on: ubuntu-latest
@@ -39,6 +39,8 @@ jobs:
             targets: stores connection
           - part: 4
             targets: redirect hosts
+          - part: 5
+            targets: form
     env:
       CARGO_TERM_COLOR: never
       SECONDS_EACH: ${{ inputs.seconds || (github.event_name == 'pull_request' && '20') || '300' }}
