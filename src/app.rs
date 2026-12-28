@@ -94,6 +94,11 @@ pub struct Config {
     /// an error. The default is 5 seconds, as goichi's `Listen`; zero cuts
     /// at once.
     pub shutdown_timeout: Duration,
+    /// Whether every answer gets `X-Content-Type-Options`, `X-Frame-Options`,
+    /// `Referrer-Policy` and `X-XSS-Protection`, and over TLS
+    /// `Strict-Transport-Security`. The default is `true`. Turn it off when a
+    /// proxy in front adds them, or when no browser reads the answers.
+    pub security_headers: bool,
 }
 
 impl Default for Config {
@@ -106,6 +111,7 @@ impl Default for Config {
             idle_timeout: Duration::from_secs(120),
             max_connections: 10_000,
             shutdown_timeout: Duration::from_secs(5),
+            security_headers: true,
         }
     }
 }
@@ -121,6 +127,7 @@ pub struct App {
     #[cfg(feature = "mqtt")]
     mqtt: Vec<crate::mqtt::Mqtt>,
     body_limit: usize,
+    security_headers: bool,
     limits: Limits,
     max_connections: usize,
     shutdown_timeout: Duration,
@@ -455,6 +462,7 @@ impl App {
             #[cfg(feature = "mqtt")]
             mqtt: Vec::new(),
             body_limit: config.body_limit,
+            security_headers: config.security_headers,
             #[cfg(not(target_family = "wasm"))]
             tester: None,
         }
@@ -525,6 +533,16 @@ impl App {
     /// starts serving, so routes registered after this call are included.
     pub fn docs(&mut self, docs: Docs) -> &mut Self {
         self.docs.push(docs);
+        self
+    }
+
+    /// Answers `GET path` with `200 OK` in plain text, for a load balancer or an orchestrator that
+    /// asks whether the app is up. It needs no token behind `Jwt` and is left out of the API
+    /// reference. It says that the app answers, not that its database does.
+    pub fn health_check(&mut self, path: &str) -> &mut Self {
+        self.get(path, |c: Context| async move { c.text("OK") })
+            .no_auth()
+            .hide_doc();
         self
     }
 
@@ -886,6 +904,7 @@ pub(crate) struct Server {
     middleware: Arc<[BoxMiddleware]>,
     answers: Answers,
     body_limit: usize,
+    security_headers: bool,
     stop: Stop,
 }
 
@@ -941,6 +960,7 @@ impl Server {
             middleware: app.middleware.into(),
             answers: app.answers,
             body_limit: app.body_limit,
+            security_headers: app.security_headers,
             stop: app.stop,
         }
     }
@@ -981,13 +1001,15 @@ impl Server {
             res = grpc_status(res);
         }
         let headers = res.headers_mut();
-        for (name, value) in SECURITY_HEADERS {
-            headers
-                .entry(HeaderName::from_static(name))
-                .or_insert(HeaderValue::from_static(value));
-        }
-        if let Some(hsts) = hsts {
-            headers.entry(STRICT_TRANSPORT_SECURITY).or_insert(hsts);
+        if self.security_headers {
+            for (name, value) in SECURITY_HEADERS {
+                headers
+                    .entry(HeaderName::from_static(name))
+                    .or_insert(HeaderValue::from_static(value));
+            }
+            if let Some(hsts) = hsts {
+                headers.entry(STRICT_TRANSPORT_SECURITY).or_insert(hsts);
+            }
         }
         match res.status() {
             StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT => {

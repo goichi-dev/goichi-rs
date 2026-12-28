@@ -1,14 +1,17 @@
+use std::fmt;
 use std::sync::Arc;
 
 use hyper::header::{
     ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
-    ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_MAX_AGE, ACCESS_CONTROL_REQUEST_METHOD, HeaderMap,
-    HeaderValue, ORIGIN, VARY,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_EXPOSE_HEADERS, ACCESS_CONTROL_MAX_AGE,
+    ACCESS_CONTROL_REQUEST_METHOD, HeaderMap, HeaderValue, ORIGIN, VARY,
 };
 use hyper::{Method, StatusCode};
 
 use crate::context::empty;
 use crate::{BoxFuture, Context, Middleware, Next, Response, Result};
+
+type OriginFn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// Cross-origin resource sharing.
 ///
@@ -17,13 +20,29 @@ use crate::{BoxFuture, Context, Middleware, Next, Response, Result};
 /// `Access-Control-Request-Method`) are answered with `204` here, before
 /// routing or authentication, so register it with `App::wrap` ahead of auth
 /// middleware.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Cors {
     origins: Arc<[String]>,
+    origin_fn: Option<OriginFn>,
+    expose: Option<HeaderValue>,
     methods: HeaderValue,
     headers: HeaderValue,
     max_age: HeaderValue,
     credentials: bool,
+}
+
+impl fmt::Debug for Cors {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Cors")
+            .field("origins", &self.origins)
+            .field("origin_fn", &self.origin_fn.is_some())
+            .field("methods", &self.methods)
+            .field("headers", &self.headers)
+            .field("expose", &self.expose)
+            .field("max_age", &self.max_age)
+            .field("credentials", &self.credentials)
+            .finish()
+    }
 }
 
 impl Default for Cors {
@@ -39,6 +58,8 @@ impl Cors {
     pub fn new() -> Self {
         Self {
             origins: Arc::from([]),
+            origin_fn: None,
+            expose: None,
             methods: HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
             headers: HeaderValue::from_static("Origin, Content-Type, Authorization, Accept"),
             max_age: HeaderValue::from_static("86400"),
@@ -51,8 +72,9 @@ impl Cors {
     ///
     /// # Panics
     ///
-    /// When `"*"` is combined with `allow_credentials(true)`: that would let
-    /// any website make authenticated requests as the user.
+    /// When `"*"` or `"null"`, which any site can send, is combined with
+    /// `allow_credentials(true)`: that would let any website make
+    /// authenticated requests as the user.
     pub fn allow_origins<I, S>(mut self, origins: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -60,6 +82,28 @@ impl Cors {
     {
         self.origins = origins.into_iter().map(Into::into).collect();
         self.check();
+        self
+    }
+
+    /// Decides on an origin that `allow_origins` does not list. Compare the whole origin: a check
+    /// for a suffix without its leading dot also allows `https://evilexample.com`. It is never
+    /// asked about `null`, which any site can send from a sandboxed frame.
+    pub fn allow_origin_fn(
+        mut self,
+        allowed: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.origin_fn = Some(Arc::new(allowed));
+        self
+    }
+
+    /// The headers of an answer that a page may read besides the few browsers always allow, such
+    /// as `Content-Disposition`.
+    pub fn expose_headers<I, S>(mut self, headers: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.expose = Some(list(headers));
         self
     }
 
@@ -93,7 +137,7 @@ impl Cors {
     ///
     /// # Panics
     ///
-    /// When the allowed origins include `"*"`.
+    /// When the allowed origins include `"*"` or `"null"`.
     pub fn allow_credentials(mut self, on: bool) -> Self {
         self.credentials = on;
         self.check();
@@ -102,14 +146,21 @@ impl Cors {
 
     fn check(&self) {
         assert!(
-            !(self.credentials && self.origins.iter().any(|o| o == "*")),
-            "Cors: allow_credentials cannot be combined with the \"*\" origin"
+            !(self.credentials && self.origins.iter().any(|o| o == "*" || o == "null")),
+            "Cors: allow_credentials cannot be combined with the origins \"*\" and \"null\""
         );
     }
 
     fn allowed(&self, origin: &str) -> Option<HeaderValue> {
-        let matched = self.origins.iter().find(|o| *o == "*" || *o == origin)?;
-        HeaderValue::from_str(if matched == "*" { "*" } else { origin }).ok()
+        let listed = self.origins.iter().find(|o| *o == "*" || *o == origin);
+        let answer = match listed {
+            Some(any) if any == "*" => "*",
+            Some(_) => origin,
+            None if origin == "null" => return None,
+            None if self.origin_fn.as_ref().is_some_and(|f| f(origin)) => origin,
+            None => return None,
+        };
+        HeaderValue::from_str(answer).ok()
     }
 
     fn decorate(&self, headers: &mut HeaderMap, allowed: Option<HeaderValue>) {
@@ -160,6 +211,12 @@ impl Middleware for Cors {
             }
 
             let mut res = next.run(c).await;
+            if allowed.is_some()
+                && let Some(expose) = &cors.expose
+            {
+                res.headers_mut()
+                    .insert(ACCESS_CONTROL_EXPOSE_HEADERS, expose.clone());
+            }
             cors.decorate(res.headers_mut(), allowed);
             Ok(res)
         })

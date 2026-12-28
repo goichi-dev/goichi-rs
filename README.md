@@ -39,7 +39,7 @@ already trusts. goichi-rs adds the layer on top.
 - Built-in middleware: `Jwt` (HMAC only, `exp` required, `no_auth` routes
   exempt), `KeyAuth` and `BasicAuth` (compared in constant time), `Csrf` (no tokens),
   `Cors` (no origin allowed until listed; preflight answered before
-  auth), `RequestId`, `Logger`, `RateLimit` (per client address, spoofed
+  auth), `RequestId`, `Logger` (a line, or a record for a log of your own), `ETag`, `Favicon`, `RateLimit` (per client address, spoofed
   forwarding headers ignored, bounded memory), `Timeout` (streams keep
   flowing past the deadline), `Compress` (gzip/deflate, files streamed
   through the encoder, never SSE or other streams), `Webhook` (HMAC
@@ -277,9 +277,10 @@ $ curl -H "Authorization: Bearer $TOKEN" localhost:3000/me
 
 - **`Jwt`** accepts one HMAC algorithm (HS256 by default, HS384, HS512) and
   rejects `alg: none` and any other algorithm. Tokens need an `exp` in the
-  future; `nbf` is honoured. Requests that match no route need a token too, so
+  future; `nbf` is honoured, and `issuer` and `audience` check who a token is from
+  and for. Requests that match no route need a token too, so
   anonymous callers cannot probe which paths exist.
-- **`Cors`** allows no origin until you list one, refuses `"*"` together with
+- **`Cors`** allows no origin until you list one, refuses `"*"` and `"null"` together with
   credentials, and answers preflight requests itself, so register it before
   `Jwt`.
 - **`RequestId`** keeps a client's `X-Request-ID` only when it is short and
