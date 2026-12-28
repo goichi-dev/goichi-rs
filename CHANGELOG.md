@@ -28,6 +28,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - **More for an app in a Worker:** `Context::env` and `Context::wait_until`, the middleware `workers::RateLimiter` on
   Cloudflare's rate limiting, `workers::assets` for static files and single page apps, `workers::pbkdf2` for passwords, and
   `httpclient` sends its requests with `fetch`. `docs/workers.md` also shows work on a schedule.
+- `App::health_check` answers a path with `200 OK`, without a token, and `Config::security_headers` turns goichi's
+  security headers off.
 - `ETag` answers `304` when the client has the body already, and `Favicon` answers `/favicon.ico`.
 - `Logger::to` hands each request to a function of yours, such as for a log in JSON; `skip_paths` and `skip` leave
   requests out.

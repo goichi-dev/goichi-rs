@@ -7,7 +7,7 @@ use common::{send, start};
 use goichi::middleware::{
     Claims, Compress, Cors, ETag, Favicon, Jwt, LogRecord, Logger, RequestId,
 };
-use goichi::{App, Body, Context, Error, StatusCode};
+use goichi::{App, Body, Config, Context, Error, StatusCode};
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
 
@@ -208,4 +208,41 @@ async fn jwt_reads_a_header_or_a_cookie() {
         ("cookie", cookie.as_str()),
     ];
     assert_eq!(send(addr, "GET", "/cookie", &both).await.status, 401);
+}
+
+#[tokio::test]
+async fn health_check_needs_no_token() {
+    let mut app = App::new();
+    app.wrap(Jwt::new(SECRET)).health_check("/healthz");
+    let addr = start(app).await;
+    let res = send(addr, "GET", "/healthz", &[]).await;
+    assert_eq!((res.status, res.body.as_str()), (200, "OK"));
+    assert_eq!(send(addr, "HEAD", "/healthz", &[]).await.status, 200);
+    for (method, path) in [("POST", "/healthz"), ("GET", "/healthz/x"), ("GET", "/")] {
+        let res = send(addr, method, path, &[]).await;
+        assert_eq!(res.status, 401, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn security_headers_can_be_left_out() {
+    for on in [true, false] {
+        let mut app = App::with_config(Config {
+            security_headers: on,
+            ..Config::default()
+        });
+        app.get("/", |c: Context| async move { c.text("ok") });
+        let addr = start(app).await;
+        for path in ["/", "/none"] {
+            let res = send(addr, "GET", path, &[]).await;
+            for name in [
+                "x-content-type-options",
+                "x-frame-options",
+                "referrer-policy",
+                "x-xss-protection",
+            ] {
+                assert_eq!(res.header(name).is_some(), on, "{path} {name}");
+            }
+        }
+    }
 }
