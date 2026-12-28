@@ -25,6 +25,8 @@ use std::fmt;
 use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 
+mod grpc;
+
 use goichi::http::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use goichi::{BoxFuture, Context, Error, Method, Middleware, Next, Response, TrustedProxies};
 pub use opentelemetry;
@@ -58,6 +60,10 @@ struct Traced(OtelContext);
 /// It records the method, route, path, scheme, client address, user agent and
 /// status, and the message of an error answered with a `5xx`. Never the query
 /// string, other headers or a body, which may hold tokens or personal data.
+///
+/// The span of a gRPC call that reached its method is named after it, such as
+/// `shop.Orders/Place`. It ends with the last message and has the status of
+/// the call, and spans the method starts while it streams are its children.
 #[derive(Clone)]
 pub struct Tracing {
     provider: Option<Provider>,
@@ -265,9 +271,16 @@ impl Middleware for Tracing {
             let cx = this.start(&c);
             c.set(Traced(cx.clone()));
             let running = Running(cx.clone());
+            let call = grpc::Call::of(&c);
             let res = next.run(c).with_context(cx).await;
             running.answered(&res);
-            Ok(res)
+            Ok(match call {
+                Some(call) => call.follow(res, running),
+                None => {
+                    running.end();
+                    res
+                }
+            })
         })
     }
 }
@@ -301,7 +314,7 @@ pub fn context(c: &Context) -> OtelContext {
 struct Running(OtelContext);
 
 impl Running {
-    fn answered(self, res: &Response) {
+    fn answered(&self, res: &Response) {
         let span = self.0.span();
         if span.is_recording() {
             let status = res.status().as_u16();
@@ -315,7 +328,10 @@ impl Running {
                 span.set_status(Status::error(why));
             }
         }
-        span.end();
+    }
+
+    fn end(self) {
+        self.0.span().end();
     }
 }
 

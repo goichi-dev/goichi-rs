@@ -11,5 +11,6 @@ changes are in [its changelog](https://github.com/goichi-dev/goichi-rs/blob/mast
 - `Tracing`, a middleware that records an OpenTelemetry server span for each request, with the names and attributes of
   the module `otel` of goichi in Go. `public_endpoint` keeps clients from joining your traces, `skip` and `skip_paths`
   leave requests out, and `trusted_proxies` finds the address of the client behind a reverse proxy.
+- The span of a gRPC call has the name of its method and the status of the call, and lasts until its last message.
 - `Tracing::proxy_headers` passes the trace on to the upstreams of `goichi::proxy::Proxy`.
 - `context` gives a handler the trace of its request, for spans of its own and for requests to other services.

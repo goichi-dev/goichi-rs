@@ -63,6 +63,12 @@ let cx = goichi_otel::context(&c);
 tokio::spawn(async { /* spans here belong to the request */ }.with_context(cx));
 ```
 
+## gRPC
+
+The span of a call is named after its method, such as `shop.Orders/Place`, ends with the last message and has
+`rpc.method` and `rpc.status_code`. A call that middleware refuses, or to a method that does not exist, keeps
+the name of its route, since a client can make up any method.
+
 ## Proxied upstreams
 
 With goichi's feature `proxy`, the upstream joins the trace:
@@ -78,8 +84,8 @@ app.proxy("/orders", orders);
 
 ## What it does not do yet
 
-- A gRPC call gets the span of its HTTP request, without `rpc.*` attributes or the `grpc-status`.
-- The span ends when the answer is ready to be sent: the time a stream or a WebSocket goes on is not in it.
+- Except for gRPC, the span ends when the answer is ready to be sent: the time a stream or a WebSocket goes on is not in it.
+- gRPC-Web and Connect calls get the span of their HTTP request, without the status of the call.
 - It is made for servers and has not been tried in a Cloudflare Worker.
 
 ## Licence
