@@ -17,6 +17,8 @@ static APP: LazyLock<Worker> = LazyLock::new(|| {
             "unknown": var("NONE").is_none(),
         }))
     })
+    .get("/worker/d1", crate::d1::check)
+    .get("/worker/d1/fails", crate::d1::fails)
     .get("/worker/panic", |_: Context| async {
         panic!("kept-from-clients")
     });

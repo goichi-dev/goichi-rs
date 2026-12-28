@@ -88,6 +88,70 @@ async fn greeting(c: Context) -> Result<Response> {
 The futures of the crate `worker` are not `Send`, and those of a handler must be. Wrap what waits for a binding in
 `worker::send::SendFuture::new(async { .. })`; a Worker has one thread, so nothing is lost by it.
 
+## Queries to D1
+
+The feature `d1` (it includes `workers`) adds `goichi::d1`. You write the SQL; values go in with `bind`, and rows come back
+as your own types:
+
+```rust
+use goichi::d1::{self, Db, ErrorKind};
+use goichi::{Context, Error, Response, Result, StatusCode, Validate};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize)]
+struct Order {
+    id: i64,
+    customer: String,
+    note: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Validate)]
+struct NewOrder {
+    #[validate(required, max = 20)]
+    code: String,
+    #[validate(required, max = 100)]
+    customer: String,
+}
+
+async fn search(c: Context) -> Result<Response> {
+    let db = Db::of(&c, "DB")?;
+    let orders: Vec<Order> = db
+        .query("SELECT id, customer, note FROM orders WHERE closed = 0")
+        .push_if(c.query("name").as_deref().map(d1::contains), " AND customer LIKE ? ESCAPE '\\'")
+        .push(" ORDER BY id DESC")
+        .page(1, 20)
+        .all()
+        .await?;
+    c.json(&orders)
+}
+
+async fn create(mut c: Context) -> Result<Response> {
+    let new: NewOrder = c.bind().await?;
+    let db = Db::of(&c, "DB")?;
+    let id: Option<i64> = match db.insert("orders", &new).push(" RETURNING id").one().await {
+        Err(err) if err.kind() == ErrorKind::Duplicate => {
+            return Err(Error::new(StatusCode::CONFLICT, "this code is taken"));
+        }
+        other => other?,
+    };
+    c.json(&serde_json::json!({ "id": id }))
+}
+```
+
+- `one` reads one row or `None`, and more than one row is an error; `all` reads every row; `run` is for a statement
+  that writes and says how many rows it changed.
+- A struct takes the columns by name, a tuple by place, and `i64` or `String` a query with one column.
+- `insert`, `insert_all` and `update` write the fields of a struct, never the keys of a map that a client sent.
+- `batch` runs statements that write in one request to D1, all of them or none, in place of a transaction. With
+  `must_change` a statement that changes no row undoes the batch, such as a stock that is too low.
+- A list is one value: `IN (SELECT value FROM json_each(?))` with `d1::list(ids)`. A statement takes 100 values.
+- The text of a statement is `&'static str`, so nothing from a request can become SQL.
+- Errors instead of wrong data: an integer above 2^53 in either direction (keep such numbers as text), a number that is
+  not finite, `NULL` for a field that is no `Option`, a field without its column, and two columns with one name.
+- A handler that returns such an error with `?` answers `500` and its text goes to the log only.
+
+In a scheduled event there is no `Context`: use `Db::new(env.d1("DB")?)`.
+
 ## What is different in a Worker
 
 - **Memory is not shared by all requests.** Cloudflare runs several copies of a Worker and ends them when it likes.

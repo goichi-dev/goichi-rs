@@ -18,6 +18,9 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `Context::bind_query` does the same for the query string. The rules and their
   messages are those of goichi in Go; a rule that does not exist or does not fit its field does not compile. The
   derive macro comes from the new crate `goichi-macros`. See `goichi::validate`.
+- **Queries to Cloudflare D1** with the new feature `d1`: `goichi::d1::Db` binds values, reads rows into your own types,
+  writes a struct with `insert`, `insert_all` and `update`, and runs a `batch` that is written whole or not at all.
+  What D1 changes without a word, such as an integer above 2^53, is an error. See `docs/workers.md`.
 - `Inbound` names the type of a request body, for the `tower` services behind `App::mount`.
 
 ## [0.0.18] - 2026-12-27

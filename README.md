@@ -98,7 +98,8 @@ already trusts. goichi-rs adds the layer on top.
   `/docs/openapi.json` and a page at `/docs` (Scalar, or Swagger UI).
 
 - Cloudflare Workers (feature `workers`): the same routes and middleware as a
-  Worker, compiled to WebAssembly. See [docs/workers.md](docs/workers.md).
+  Worker, compiled to WebAssembly, with queries to D1 (feature `d1`).
+  See [docs/workers.md](docs/workers.md).
 
 ## Performance
 

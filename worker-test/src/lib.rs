@@ -1,6 +1,8 @@
 //! One set of routes for goichi on a port and goichi in a Cloudflare Worker.
 
 #[cfg(target_family = "wasm")]
+mod d1;
+#[cfg(target_family = "wasm")]
 mod worker_app;
 
 use std::time::Duration;
