@@ -468,6 +468,23 @@ fn survives_a_panic(s: &Servers) {
     }
 }
 
+fn queries_d1(s: &Servers) {
+    let r = get(s.worker, "/worker/d1", &[]);
+    check!(
+        r.code == 200 && r.body == b"[]",
+        "goichi::d1: {} {}",
+        r.code,
+        String::from_utf8_lossy(&r.body)
+    );
+    let r = get(s.worker, "/worker/d1/fails", &[]);
+    check!(
+        r.code == 500 && no_secret(&r),
+        "a query that fails: {} {}",
+        r.code,
+        r.text()
+    );
+}
+
 fn logs_what_went_wrong() {
     let log = std::fs::read_to_string(LOG).unwrap_or_default();
     check!(
@@ -561,6 +578,7 @@ fn main() {
         keeps_clients_apart(&servers);
         streams(&servers);
         limits_a_body_of_unknown_length(&servers);
+        queries_d1(&servers);
         survives_a_panic(&servers);
         logs_what_went_wrong();
     } else {
