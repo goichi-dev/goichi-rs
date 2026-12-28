@@ -1272,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "goichi"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "async-graphql",
  "aws-lc-rs",
@@ -1326,7 +1326,7 @@ dependencies = [
 
 [[package]]
 name = "goichi-redis"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "bytes",
  "futures-util",
