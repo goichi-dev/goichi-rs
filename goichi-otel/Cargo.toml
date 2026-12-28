@@ -1,0 +1,20 @@
+[package]
+name = "goichi-otel"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.89"
+description = "OpenTelemetry tracing for goichi: a server span for every request, and the trace passed on to proxied upstreams"
+license = "MIT"
+repository = "https://github.com/goichi-dev/goichi-rs"
+readme = "README.md"
+keywords = ["goichi", "opentelemetry", "tracing", "web", "middleware"]
+categories = ["web-programming::http-server", "development-tools::profiling"]
+
+[dependencies]
+goichi = { version = "0.0.19", path = ".." }
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
+
+[dev-dependencies]
+goichi = { version = "0.0.19", path = "..", features = ["proxy"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing", "trace"] }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }

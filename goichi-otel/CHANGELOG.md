@@ -1,0 +1,15 @@
+# Changelog
+
+Changes to the `goichi-otel` crate. It is versioned on its own; goichi's own
+changes are in [its changelog](https://github.com/goichi-dev/goichi-rs/blob/master/CHANGELOG.md). The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- `Tracing`, a middleware that records an OpenTelemetry server span for each request, with the names and attributes of
+  the module `otel` of goichi in Go. `public_endpoint` keeps clients from joining your traces, `skip` and `skip_paths`
+  leave requests out, and `trusted_proxies` finds the address of the client behind a reverse proxy.
+- `Tracing::proxy_headers` passes the trace on to the upstreams of `goichi::proxy::Proxy`.
+- `context` gives a handler the trace of its request, for spans of its own and for requests to other services.

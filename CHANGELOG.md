@@ -8,6 +8,13 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **OpenTelemetry**: the new crate `goichi-otel` records a server span for each request and passes the trace on to
+  proxied upstreams.
+- `Error::of` gives a middleware the error a response was made from, with the message the client does not get.
+- `TrustedProxies` finds the address of the client behind the reverse proxies you name, as `RateLimit` does.
+
 ## [0.0.19] - 2026-12-28
 
 ### Added

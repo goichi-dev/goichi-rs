@@ -11,7 +11,9 @@ use goichi::middleware::{
     AllowedHosts, BasicAuth, BasicUser, Cache, Compress, Cors, Csrf, Jwt, KeyAuth, RateLimit,
     Timeout,
 };
-use goichi::{App, Config, Context, Error, Next, Reply, Response, Result, StatusCode};
+use goichi::{
+    App, Config, Context, Error, Next, Reply, Response, Result, StatusCode, TrustedProxies,
+};
 use serde_json::json;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
@@ -430,4 +432,54 @@ async fn html_gets_a_content_security_policy() {
     .await;
     let res = send(addr, "GET", "/page", &[]).await;
     assert_eq!(res.header(policy), None);
+}
+
+#[tokio::test]
+async fn a_middleware_reads_the_error_behind_an_answer() {
+    for owned in [false, true] {
+        let addr = app(|app| {
+            if owned {
+                app.on_error(own);
+            }
+            app.wrap(|c: Context, next: Next| async move {
+                let mut res = next.run(c).await;
+                let why = Error::of(&res).map_or("none", |e| e.message()).to_owned();
+                res.headers_mut().insert("x-why", why.parse().unwrap());
+                Ok(res)
+            });
+        })
+        .await;
+        for (path, why) in [
+            ("/ok", "none"),
+            ("/mine", "none"),
+            ("/fails", "secret-table"),
+            ("/taken", "TAKEN"),
+            ("/unknown", "not found"),
+        ] {
+            let res = send(addr, "GET", path, &[]).await;
+            assert_eq!(res.header("x-why"), Some(why), "{path} {owned}");
+            assert!(!res.body.contains("secret-table"), "{path} {owned}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn trusted_proxies_name_the_client() {
+    let forwarded = [("X-Forwarded-For", "1.1.1.1, 203.0.113.9")];
+    for (trusted, want) in [
+        (vec![], "127.0.0.1"),
+        (vec!["10.0.0.0/8"], "127.0.0.1"),
+        (vec!["127.0.0.0/8"], "203.0.113.9"),
+        (vec!["127.0.0.1", "203.0.113.0/24"], "1.1.1.1"),
+    ] {
+        let proxies = TrustedProxies::new(trusted);
+        let addr = app(|app| {
+            app.get("/ip", move |c: Context| {
+                let ip = proxies.client_ip(&c).unwrap();
+                async move { c.text(ip.to_string()) }
+            });
+        })
+        .await;
+        assert_eq!(send(addr, "GET", "/ip", &forwarded).await.body, want);
+    }
 }
