@@ -4,7 +4,7 @@ use async_graphql::http::GraphiQLSource;
 use async_graphql::parser::types::{Selection, SelectionSet};
 use async_graphql::{Executor, ServerError};
 use hyper::StatusCode;
-use hyper::header::CONTENT_TYPE;
+use hyper::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderValue};
 
 use crate::chain::BoxHandler;
 use crate::middleware::{Claims, RequestIdValue};
@@ -49,8 +49,14 @@ pub(crate) fn page(endpoint: &str) -> BoxHandler {
     Arc::new(move |c: Context| {
         let html = html.clone();
         Box::pin(async move {
-            c.status(StatusCode::OK)
-                .body("text/html; charset=utf-8", html)
+            let mut res = c
+                .status(StatusCode::OK)
+                .body("text/html; charset=utf-8", html)?;
+            res.headers_mut().insert(
+                CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("frame-ancestors 'none'; object-src 'none'"),
+            );
+            Ok(res)
         }) as BoxFuture<Result<Response>>
     })
 }

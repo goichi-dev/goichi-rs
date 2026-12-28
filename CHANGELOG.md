@@ -50,22 +50,32 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `on_upstream_data` see, change or stop the bytes, `on_close` knows how many went through and `on_error` gets what went wrong,
   which went unsaid before and is logged now. `idle_timeout` and `max_connections` limit connections, `tls` and
   `tls_config` speak TLS to the upstreams, `listen_tls` and `serve_tls` to the clients, and `stopper` stops the proxy from code.
+- `Config::max_connections_per_ip` and `Config::max_requests_per_connection`, both off by default.
+- `ProxyBuilder::stream_timeout` cuts an answer whose upstream falls silent in the middle of it, after 60 seconds by default.
 - `Cors::allow_origin_fn` decides on origins that are not listed, and `expose_headers` lets a page read more headers.
 - `Inbound` names the type of a request body, for the `tower` services behind `App::mount`.
 
 ### Changed
 
+- **HTML gets a `Content-Security-Policy`**, `default-src 'self'; style-src 'self' 'unsafe-inline';`, as in goichi for Go. A page with
+  scripts written into it, or with files from another site, needs a policy of its own: a header the app sets stays.
+- An upstream of `Proxy` may be silent for 60 seconds in the middle of an answer, where it had no limit. An event stream
+  that is quiet for longer needs `stream_timeout`, or a comment line now and then.
 - `TcpProxy` closes its open connections and ends its health checks when it stops, and `build` panics for a target that is not `host:port`, such as
   one with `tcp://`, to which no connection was possible.
 
 ### Security
 
+- The pages of the API reference loaded the newest Scalar and Swagger UI from a CDN, whatever it held. They ask for one version now, which the
+  browser checks against a hash, and Scalar's own services, which take a copy of the API document, are off. Affects 0.0.1 to 0.0.18.
 - `Cors` took the origin `"null"` together with `allow_credentials(true)`, which let any site read answers as the
   signed-in user, as every site can send it from a sandboxed frame. It panics now, as with `"*"`. Affects 0.0.1 to 0.0.18;
   an app that does not list `"null"` is not affected.
 
 ### Fixed
 
+- `Balance::LeastConn` counted a request on its upstream until the answer began, and not until it ended. Long downloads, event streams and
+  WebSockets count now.
 - The API reference calls an unnamed catch-all `wildcard`; its path was `/files/{}`, which is not valid.
 - `httpclient` sends `Content-Length: 0` with a `POST`, `PUT` or `PATCH` that has no body. Some servers answered `411`
   without it.

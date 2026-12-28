@@ -1,9 +1,11 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
+use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -11,7 +13,7 @@ use bytes::Bytes;
 use futures_util::task::AtomicWaker;
 use http_body::{Frame, SizeHint};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::{Instant, Sleep};
 
 use crate::stop::{Stop, Stopping};
@@ -24,13 +26,79 @@ pub(crate) struct Limits {
     pub(crate) read: Duration,
     pub(crate) write: Duration,
     pub(crate) idle: Duration,
+    pub(crate) requests: Option<usize>,
+}
+
+/// Counts the open connections of each address.
+pub(crate) struct PerIp {
+    limit: usize,
+    open: Mutex<HashMap<IpAddr, usize>>,
+}
+
+impl PerIp {
+    pub(crate) fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
+            open: Mutex::default(),
+        })
+    }
+
+    /// `None` when `ip` has its share already.
+    pub(crate) fn enter(self: &Arc<Self>, ip: IpAddr) -> Option<Place> {
+        let ip = crate::middleware::ratelimit::group(ip);
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = open.entry(ip).or_insert(0);
+        if *count >= self.limit {
+            return None;
+        }
+        *count += 1;
+        Some(Place {
+            of: self.clone(),
+            ip,
+        })
+    }
+}
+
+/// The place of one connection in `PerIp`, free again when dropped.
+pub(crate) struct Place {
+    of: Arc<PerIp>,
+    ip: IpAddr,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut open = self.of.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = open.get_mut(&self.ip) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.ip);
+            }
+        }
+    }
+}
+
+/// What a connection holds until it and everything that came from it ended.
+pub(crate) struct Open {
+    _app: mpsc::Sender<Infallible>,
+    _place: Option<Place>,
+}
+
+impl Open {
+    pub(crate) fn new(app: mpsc::Sender<Infallible>, place: Option<Place>) -> Self {
+        Self {
+            _app: app,
+            _place: place,
+        }
+    }
 }
 
 /// What a connection, its requests and its sockets share. The app does not
 /// stop, within its limit, while one of them holds it.
 pub(crate) struct ConnState {
     pub(crate) stop: Stop,
-    _open: Option<mpsc::Sender<Infallible>>,
+    _open: Option<Open>,
+    requests: AtomicUsize,
+    used_up: Notify,
     base: Instant,
     limits: Limits,
     active: AtomicUsize,
@@ -43,14 +111,12 @@ pub(crate) struct ConnState {
 }
 
 impl ConnState {
-    pub(crate) fn new(
-        limits: Limits,
-        stop: Stop,
-        open: Option<mpsc::Sender<Infallible>>,
-    ) -> Arc<Self> {
+    pub(crate) fn new(limits: Limits, stop: Stop, open: Option<Open>) -> Arc<Self> {
         Arc::new(Self {
             stop,
             _open: open,
+            requests: AtomicUsize::new(0),
+            used_up: Notify::new(),
             base: Instant::now(),
             limits,
             active: AtomicUsize::new(0),
@@ -75,6 +141,23 @@ impl ConnState {
         self.active.fetch_add(1, Ordering::SeqCst);
         self.first_byte.store(UNSET, Ordering::SeqCst);
         Active(self.clone())
+    }
+
+    /// Counts a request, and says whether the connection takes no more.
+    pub(crate) fn is_last_request(&self) -> bool {
+        let Some(limit) = self.limits.requests else {
+            return false;
+        };
+        let last = self.requests.fetch_add(1, Ordering::Relaxed) + 1 >= limit;
+        if last {
+            self.used_up.notify_one();
+        }
+        last
+    }
+
+    /// Resolves when the connection has had all the requests it may have.
+    pub(crate) async fn used_up(&self) {
+        self.used_up.notified().await;
     }
 
     pub(crate) fn upgrade(&self) {

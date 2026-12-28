@@ -138,6 +138,10 @@ impl Active {
         upstream.active.fetch_add(1, Ordering::Relaxed);
         Self(upstream.clone())
     }
+
+    pub fn address(&self) -> &str {
+        &self.0.address
+    }
 }
 
 impl Drop for Active {

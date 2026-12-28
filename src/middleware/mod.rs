@@ -17,7 +17,7 @@ mod kept;
 mod key_auth;
 mod logger;
 mod prometheus;
-mod ratelimit;
+pub(crate) mod ratelimit;
 mod request_id;
 mod secret;
 mod timeout;

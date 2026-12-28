@@ -379,3 +379,90 @@ fn zero_limits_are_rejected() {
 fn zero_timeouts_are_rejected() {
     App::with_config(config(1, 0, 1, 1));
 }
+
+async fn answers(stream: &mut TcpStream) -> bool {
+    let ping = b"GET /ping HTTP/1.1\r\nHost: x\r\n\r\n";
+    let mut buf = [0; 1024];
+    stream.write_all(ping).await.is_ok()
+        && matches!(
+            tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await,
+            Ok(Ok(n)) if n > 0
+        )
+}
+
+#[tokio::test]
+async fn one_address_has_its_share_of_the_connections() {
+    let addr = start(app(
+        Config {
+            max_connections_per_ip: Some(2),
+            ..config(5000, 5000, 5000, 100)
+        },
+        Arc::default(),
+        Arc::default(),
+    ))
+    .await;
+    let mut kept = TcpStream::connect(addr).await.unwrap();
+    assert!(answers(&mut kept).await);
+    let (mut socket, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+    for _ in 0..3 {
+        let mut third = TcpStream::connect(addr).await.unwrap();
+        assert!(!answers(&mut third).await, "a third connection is served");
+    }
+    socket.send(Message::text("still here")).await.unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        Message::text("echo: still here")
+    );
+    assert!(answers(&mut kept).await);
+    drop(socket);
+    let begun = Instant::now();
+    loop {
+        let mut next = TcpStream::connect(addr).await.unwrap();
+        if answers(&mut next).await {
+            break;
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(5),
+            "the place of a closed WebSocket is lost"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_connection_ends_after_its_requests() {
+    let config = Config {
+        max_requests_per_connection: Some(3),
+        ..config(5000, 5000, 5000, 100)
+    };
+    let addr = start(app(config, Arc::default(), Arc::default())).await;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let ping = "GET /ping HTTP/1.1\r\nHost: x\r\n\r\n".repeat(5);
+    stream.write_all(ping.as_bytes()).await.unwrap();
+    let mut got = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), stream.read_to_string(&mut got))
+        .await
+        .expect("the connection stays open");
+    assert_eq!(got.matches("200 OK").count(), 3, "{got}");
+    assert_eq!(got.matches("connection: close").count(), 1, "{got}");
+    assert!(got.ends_with("pong"), "{got}");
+
+    let (mut sender, conn) = h2_client(addr).await;
+    for _ in 0..3 {
+        let req = hyper::Request::get(format!("http://{addr}/ping"))
+            .body(Empty::new())
+            .unwrap();
+        let res = sender.send_request(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        assert!(res.headers().get("connection").is_none());
+        assert_eq!(
+            &res.into_body().collect().await.unwrap().to_bytes()[..],
+            b"pong"
+        );
+    }
+    tokio::time::timeout(Duration::from_secs(3), conn)
+        .await
+        .expect("the HTTP/2 connection stays open")
+        .unwrap()
+        .unwrap();
+}
