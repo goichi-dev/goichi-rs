@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.20] - 2026-12-29
+
 ### Added
 
 - **OpenTelemetry**: the new crate `goichi-otel` records a server span for each request and passes the trace on to
