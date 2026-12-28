@@ -40,7 +40,7 @@ jobs:
           - part: 4
             targets: redirect hosts
           - part: 5
-            targets: form
+            targets: form auth
     env:
       CARGO_TERM_COLOR: never
       SECONDS_EACH: ${{ inputs.seconds || (github.event_name == 'pull_request' && '20') || '300' }}
