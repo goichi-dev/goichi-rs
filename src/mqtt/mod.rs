@@ -280,7 +280,7 @@ impl Mqtt {
             connect_timeout: CONNECT_TIMEOUT,
             wills,
             #[cfg(feature = "tls")]
-            tls: self.tls.take().map(|t| t.mqtt_acceptor()),
+            tls: self.tls.take().map(|t| t.raw_acceptor()),
         });
         let slots = Arc::new(Semaphore::new(self.max_connections));
         for listener in listeners {

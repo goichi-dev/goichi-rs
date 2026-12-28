@@ -72,7 +72,8 @@ already trusts. goichi-rs adds the layer on top.
   robin, random, least-connection or IP-hash balancing, weights, health
   checks, retries and WebSocket passthrough (`https://` upstreams with
   feature `proxy-tls`); `TcpProxy` does the same for
-  raw TCP (Postgres, MySQL, Redis).
+  raw TCP (Postgres, MySQL, Redis), with hooks on each connection and its
+  bytes.
 - MQTT broker (feature `mqtt`): `app.mqtt(Mqtt::new(":1883").jwt(jwt))` runs an
   embedded MQTT 3.1.1 and MQTT 5 broker beside the HTTP server, with TLS
   (feature `tls`), topic handlers, a
@@ -1117,10 +1118,29 @@ use goichi::proxy::{HealthCheck, TcpProxy};
 TcpProxy::builder(["10.0.0.7:5432", "10.0.0.8:5432"])
     .health_check(HealthCheck::new(""))
     .retries(1)
+    .max_connections(500)
+    .idle_timeout(Duration::from_secs(300))
+    .on_connect(|c| async move {
+        if !allowed(c.peer_addr().ip()) {
+            return Err("not from here".into());   // closed, no upstream is asked
+        }
+        Ok(())
+    })
+    .on_close(|c| async move {
+        println!("{} {} up {} down", c.peer_addr(), c.sent(), c.received());
+    })
     .build()
     .listen(":5432")
     .await?;
 ```
+
+`on_client_data` and `on_upstream_data` get the bytes on their way and return those to send on, or an error that closes the
+connection; `set` and `get` keep a value between the hooks of one connection. The bytes come as the network brings them: a hook that looks for
+a command has to put the pieces together first, since a client can send the command in two. `on_error` gets what went wrong, which is logged otherwise.
+
+With the feature `proxy-tls`, `.tls()` speaks TLS to the upstreams and checks their certificates, and `listen_tls` takes TLS from the clients. Both
+start with TLS from the first byte; a Postgres or MySQL client that changes to TLS later does so with the upstream itself, through the proxy.
+A stop closes the open connections; `stopper()` stops the proxy from code.
 
 ## MQTT
 
