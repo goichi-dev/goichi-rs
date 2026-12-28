@@ -6,7 +6,8 @@
 mod balance;
 mod tcp;
 
-use std::sync::{Arc, Once};
+use std::collections::HashMap;
+use std::sync::{Arc, Once, PoisonError, RwLock};
 use std::time::Duration;
 
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -53,6 +54,10 @@ const CLIENT_CLAIMS: [&str; 10] = [
     "true-client-ip",
 ];
 
+type Choose = Box<dyn Fn(&Context) -> Option<String> + Send + Sync>;
+type NamedTargets = Vec<(String, Vec<Target>)>;
+type EditHeaders = Box<dyn Fn(&Context, &mut HeaderMap) + Send + Sync>;
+
 /// A reverse proxy to one or more upstream HTTP services. Register it with
 /// `App::proxy`, which runs it behind the app's middleware, so `Jwt`,
 /// `Cors` and the rest guard the upstreams too.
@@ -75,12 +80,50 @@ pub struct Proxy {
     inner: Arc<Inner>,
 }
 
+/// Where requests go: to one pool, or to the one of the name that is chosen.
+enum Pools {
+    One(Arc<Pool>),
+    Named(Choose, RwLock<HashMap<String, Arc<Pool>>>),
+}
+
+impl Pools {
+    fn all(&self) -> Vec<Arc<Pool>> {
+        match self {
+            Self::One(pool) => vec![pool.clone()],
+            Self::Named(_, named) => {
+                let named = named.read().unwrap_or_else(PoisonError::into_inner);
+                named.values().cloned().collect()
+            }
+        }
+    }
+
+    fn choose(&self, c: &Context) -> Option<Arc<Pool>> {
+        match self {
+            Self::One(pool) => Some(pool.clone()),
+            Self::Named(choose, named) => {
+                let name = choose(c)?;
+                let named = named.read().unwrap_or_else(PoisonError::into_inner);
+                named.get(&name).cloned()
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Host {
+    Client,
+    Target,
+    Fixed(HeaderValue),
+}
+
 struct Inner {
-    pool: Pool,
+    pools: Pools,
+    balance: Balance,
     client: Client<Connector, Body>,
     strip_prefix: Option<String>,
     add_prefix: Option<String>,
-    host: Option<HeaderValue>,
+    host: Host,
+    edit: Option<EditHeaders>,
     timeout: Duration,
     retries: usize,
     health: Option<HealthCheck>,
@@ -91,10 +134,12 @@ struct Inner {
 /// Builds a `Proxy`.
 pub struct ProxyBuilder {
     targets: Vec<Target>,
+    named: Option<(Choose, NamedTargets)>,
     balance: Balance,
     strip_prefix: Option<String>,
     add_prefix: Option<String>,
-    host: Option<HeaderValue>,
+    host: Host,
+    edit: Option<EditHeaders>,
     timeout: Duration,
     retries: usize,
     health: Option<HealthCheck>,
@@ -114,16 +159,91 @@ impl Proxy {
     {
         ProxyBuilder {
             targets: targets.into_iter().map(Into::into).collect(),
+            named: None,
             balance: Balance::RoundRobin,
             strip_prefix: None,
             add_prefix: None,
-            host: None,
+            host: Host::Client,
+            edit: None,
             timeout: Duration::from_secs(30),
             retries: 0,
             health: None,
             trusted: Vec::new(),
             #[cfg(feature = "proxy-tls")]
             tls: None,
+        }
+    }
+
+    /// Starts a proxy that picks the upstream of each request by its name: by tenant, by header or
+    /// by version. `choose` returns the name; `None`, or a name that is not in `upstreams`, is
+    /// answered with `404`. So what a client sends can be returned as it is and still reaches no
+    /// address you did not list. Whether the caller may use the upstream is yours to check.
+    ///
+    /// Each upstream has its own targets, which are balanced and health checked on their own.
+    ///
+    /// ```
+    /// use goichi::Context;
+    /// use goichi::proxy::Proxy;
+    ///
+    /// let proxy = Proxy::select(
+    ///     |c: &Context| c.header("x-tenant").map(str::to_owned),
+    ///     [
+    ///         ("north", vec!["http://10.0.1.5:8080", "http://10.0.1.6:8080"]),
+    ///         ("south", vec!["http://10.0.2.5:8080"]),
+    ///     ],
+    /// )
+    /// .build();
+    /// ```
+    pub fn select<F, I, N, L, T>(choose: F, upstreams: I) -> ProxyBuilder
+    where
+        F: Fn(&Context) -> Option<String> + Send + Sync + 'static,
+        I: IntoIterator<Item = (N, L)>,
+        N: Into<String>,
+        L: IntoIterator<Item = T>,
+        T: Into<Target>,
+    {
+        let named = upstreams
+            .into_iter()
+            .map(|(name, l)| (name.into(), l.into_iter().map(Into::into).collect()));
+        let mut builder = Self::builder(Vec::<Target>::new());
+        builder.named = Some((Box::new(choose), named.collect()));
+        builder
+    }
+
+    /// Adds an upstream to a proxy made with `select`, or replaces the one of that name. Requests
+    /// that are under way go on with the old one.
+    ///
+    /// # Panics
+    ///
+    /// On a proxy that was not made with `select`, without a target, and with an `https://` target
+    /// when the `proxy-tls` feature is off.
+    pub fn set_upstream<L, T>(&self, name: impl Into<String>, targets: L)
+    where
+        L: IntoIterator<Item = T>,
+        T: Into<Target>,
+    {
+        let pool = pool(
+            targets.into_iter().map(Into::into).collect(),
+            self.inner.balance,
+        );
+        let mut named = self.named().write().unwrap_or_else(PoisonError::into_inner);
+        named.insert(name.into(), pool);
+    }
+
+    /// Takes an upstream away from a proxy made with `select`, and tells whether it was there.
+    ///
+    /// # Panics
+    ///
+    /// On a proxy that was not made with `select`.
+    pub fn remove_upstream(&self, name: &str) -> bool {
+        let mut named = self.named().write().unwrap_or_else(PoisonError::into_inner);
+        named.remove(name).is_some()
+    }
+
+    fn named(&self) -> &RwLock<HashMap<String, Arc<Pool>>> {
+        match &self.inner.pools {
+            Pools::Named(_, named) => named,
+            Pools::One(_) => panic!("proxy: this one has no named upstreams, start with select"),
         }
     }
 
@@ -145,16 +265,21 @@ impl Proxy {
                 let mut tick = tokio::time::interval(check.interval);
                 loop {
                     tick.tick().await;
-                    for upstream in &inner.pool.upstreams {
-                        let ok = match format!("{}{}", upstream.address, check.path).parse::<Uri>() {
-                            Ok(uri) => matches!(
-                                tokio::time::timeout(check.timeout, inner.client.get(uri)).await,
-                                Ok(Ok(res)) if res.status().is_success() || res.status().is_redirection()
-                            ),
-                            Err(_) => false,
-                        };
-                        upstream.record(ok, &check);
-                    }
+                    let pools = inner.pools.all();
+                    let probes = pools.iter().flat_map(|p| &p.upstreams).map(|upstream| {
+                        let (inner, check) = (&inner, &check);
+                        async move {
+                            let ok = match format!("{}{}", upstream.address, check.path).parse::<Uri>() {
+                                Ok(uri) => matches!(
+                                    tokio::time::timeout(check.timeout, inner.client.get(uri)).await,
+                                    Ok(Ok(res)) if res.status().is_success() || res.status().is_redirection()
+                                ),
+                                Err(_) => false,
+                            };
+                            upstream.record(ok, check);
+                        }
+                    });
+                    futures_util::future::join_all(probes).await;
                 }
             });
         });
@@ -163,6 +288,10 @@ impl Proxy {
     async fn forward(&self, c: Context) -> Result<Response> {
         self.start_health_checks();
         let inner = &self.inner;
+        let pool = inner
+            .pools
+            .choose(&c)
+            .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not found"))?;
         let peer = c.remote_addr();
         let trusted = peer.is_some_and(|p| is_trusted(canonical(p.ip()), &inner.trusted));
         let forwarded = Forwarded {
@@ -179,6 +308,21 @@ impl Proxy {
         let path = self.rewrite(c.route().map(RouteInfo::path), c.path());
         let query = c.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
 
+        let mut headers = c.headers().clone();
+        prepare_headers(&mut headers, upgrade, &forwarded, host.as_deref());
+        match &inner.host {
+            Host::Client => {}
+            Host::Target => {
+                headers.remove(header::HOST);
+            }
+            Host::Fixed(host) => {
+                headers.insert(header::HOST, host.clone());
+            }
+        }
+        if let Some(edit) = &inner.edit {
+            edit(&c, &mut headers);
+        }
+
         let mut req = c.into_request_any();
         let retryable = !upgrade
             && match req.body() {
@@ -186,11 +330,7 @@ impl Proxy {
                 RequestBody::Read(_) => true,
             };
         let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut req));
-        let (mut parts, body) = req.into_parts();
-        prepare_headers(&mut parts.headers, upgrade, &forwarded, host.as_deref());
-        if let Some(host) = &inner.host {
-            parts.headers.insert(header::HOST, host.clone());
-        }
+        let (parts, body) = req.into_parts();
 
         let attempts = if retryable { inner.retries + 1 } else { 1 };
         let mut tried = Vec::new();
@@ -198,11 +338,11 @@ impl Proxy {
         let mut last = Error::new(StatusCode::BAD_GATEWAY, "no upstream available");
 
         for _ in 0..attempts {
-            let Some(index) = inner.pool.pick(&client_ip, &tried) else {
+            let Some(index) = pool.pick(&client_ip, &tried) else {
                 break;
             };
             tried.push(index);
-            let upstream = &inner.pool.upstreams[index];
+            let upstream = &pool.upstreams[index];
             let uri: Uri = format!("{}{path}{query}", upstream.address)
                 .parse()
                 .map_err(|_| Error::new(StatusCode::BAD_GATEWAY, "invalid upstream uri"))?;
@@ -218,7 +358,7 @@ impl Proxy {
             let mut out = Request::new(out_body);
             *out.method_mut() = parts.method.clone();
             *out.uri_mut() = uri;
-            *out.headers_mut() = parts.headers.clone();
+            *out.headers_mut() = headers.clone();
 
             let active = Active::on(upstream);
             let sent = tokio::time::timeout(inner.timeout, inner.client.request(out)).await;
@@ -309,7 +449,39 @@ impl ProxyBuilder {
     ///
     /// When `host` is not a valid header value.
     pub fn host(mut self, host: &str) -> Self {
-        self.host = Some(HeaderValue::from_str(host).expect("proxy: invalid host"));
+        self.host = Host::Fixed(HeaderValue::from_str(host).expect("proxy: invalid host"));
+        self
+    }
+
+    /// Sends the host of the target upstream instead of the client's, which a hosted API or an
+    /// upstream behind a proxy of its own needs. The client's is in `X-Forwarded-Host`.
+    pub fn target_host(mut self) -> Self {
+        self.host = Host::Target;
+        self
+    }
+
+    /// Changes the headers that go upstream, such as to add a key of the upstream's or who the
+    /// caller is. It runs after goichi has set its own, once for each request, WebSocket upgrades
+    /// included. A header the client may have sent under the same name is replaced by `insert`.
+    ///
+    /// To change the answer, wrap the route: `app.proxy("/api", proxy).wrap(..)`.
+    ///
+    /// ```
+    /// use goichi::Context;
+    /// use goichi::http::{HeaderMap, HeaderValue};
+    /// use goichi::proxy::Proxy;
+    ///
+    /// let proxy = Proxy::builder(["http://10.0.0.5:8080"])
+    ///     .request_headers(|_: &Context, headers: &mut HeaderMap| {
+    ///         headers.insert("x-api-key", HeaderValue::from_static("secret"));
+    ///     })
+    ///     .build();
+    /// ```
+    pub fn request_headers<F>(mut self, edit: F) -> Self
+    where
+        F: Fn(&Context, &mut HeaderMap) + Send + Sync + 'static,
+    {
+        self.edit = Some(Box::new(edit));
         self
     }
 
@@ -375,25 +547,28 @@ impl ProxyBuilder {
     /// When no target was given, or a target is `https://` and the
     /// `proxy-tls` feature is off.
     pub fn build(self) -> Proxy {
-        #[cfg(not(feature = "proxy-tls"))]
-        if self
-            .targets
-            .iter()
-            .any(|t| t.address.starts_with("https://"))
-        {
-            panic!("proxy: an https:// target needs the proxy-tls feature");
-        }
+        let pools = match self.named {
+            None => Pools::One(pool(self.targets, self.balance)),
+            Some((choose, named)) => {
+                let named = named
+                    .into_iter()
+                    .map(|(name, targets)| (name, pool(targets, self.balance)));
+                Pools::Named(choose, RwLock::new(named.collect()))
+            }
+        };
         #[cfg(feature = "proxy-tls")]
         let client = https_client(self.tls);
         #[cfg(not(feature = "proxy-tls"))]
         let client = Client::builder(TokioExecutor::new()).build_http();
         Proxy {
             inner: Arc::new(Inner {
-                pool: Pool::new(self.targets, self.balance),
+                pools,
+                balance: self.balance,
                 client,
                 strip_prefix: self.strip_prefix,
                 add_prefix: self.add_prefix,
                 host: self.host,
+                edit: self.edit,
                 timeout: self.timeout,
                 retries: self.retries,
                 health: self.health,
@@ -402,6 +577,13 @@ impl ProxyBuilder {
             }),
         }
     }
+}
+
+fn pool(targets: Vec<Target>, balance: Balance) -> Arc<Pool> {
+    if !cfg!(feature = "proxy-tls") && targets.iter().any(|t| t.address.starts_with("https://")) {
+        panic!("proxy: an https:// target needs the proxy-tls feature");
+    }
+    Arc::new(Pool::new(targets, balance))
 }
 
 #[cfg(feature = "proxy-tls")]
