@@ -117,8 +117,8 @@ impl<P> DerefMut for Route<'_, P> {
 macro_rules! route_options {
     ($parent:ty, $app:ident => $get:expr) => {
         impl Route<'_, $parent> {
-            /// Exempts this route from authentication middleware such as
-            /// `middleware::Jwt`.
+            /// Lets requests without a token through `middleware::Jwt` on this route. `KeyAuth` and
+            /// `BasicAuth` guard it all the same, so that it can ask for one of them instead.
             pub fn no_auth(self) -> Self {
                 let $app = &mut *self.parent;
                 for route in &mut $get.routes[self.ids.clone()] {

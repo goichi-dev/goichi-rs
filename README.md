@@ -37,7 +37,8 @@ already trusts. goichi-rs adds the layer on top.
   and on single routes. App middleware also sees `404`, `405` and `OPTIONS`
   answers, and errors and panics are already responses when they reach it.
 - Built-in middleware: `Jwt` (HMAC only, `exp` required, `no_auth` routes
-  exempt), `Cors` (no origin allowed until listed; preflight answered before
+  exempt), `KeyAuth` and `BasicAuth` (compared in constant time), `Csrf` (no tokens),
+  `Cors` (no origin allowed until listed; preflight answered before
   auth), `RequestId`, `Logger`, `RateLimit` (per client address, spoofed
   forwarding headers ignored, bounded memory), `Timeout` (streams keep
   flowing past the deadline), `Compress` (gzip/deflate, files streamed
@@ -183,6 +184,25 @@ $ curl -X DELETE localhost:3000/hello/x
 $ curl localhost:3000/boom
 {"error":"internal server error"}                       # 500, and the server keeps serving
 ```
+
+### Your own answers to errors
+
+goichi answers every error as `{"error":"..."}`. `on_error` writes that answer instead, for errors of handlers and
+middleware, panics and what goichi refuses itself. `not_found` and `method_not_allowed` answer with the request at hand:
+
+```rust
+app.on_error(|err, reply| {
+    reply.json(&serde_json::json!({
+        "code": err.status().as_u16(),
+        "message": err.client_message(),
+    }))
+});
+app.not_found(|c: Context| async move { c.text(format!("nothing at {}", c.path())) });
+```
+
+`client_message` is the message of a `4xx` error and only the name of the status for a `5xx` one; `message` can hold
+internal details. Headers that a middleware set, such as `Retry-After`, are kept. App middleware runs before
+`not_found`, so behind `Jwt` a client needs a token to reach it.
 
 ## Middleware
 
@@ -336,6 +356,27 @@ name the proxy sends. Names not known at startup, such as customers' domains,
 go through `.or(|host| ...)`, or `AllowedHosts::check(|host| ...)` when there
 are no others. `skip_paths` answers a path for any host. It is not
 authentication: a client that is not a browser can send any `Host`.
+
+### Keys, passwords and requests from other sites
+
+```rust
+use goichi::middleware::{BasicAuth, Csrf, KeyAuth};
+
+app.wrap(Csrf::new());
+app.group("/partner").wrap(KeyAuth::new(partner_keys));
+app.group("/admin").wrap(BasicAuth::new([("ichi", admin_password)]));
+```
+
+- **`Csrf`** refuses with `403` what a browser sends from another site to change something, for apps that know their
+  visitors by a cookie. It reads `Sec-Fetch-Site` and `Origin`, so forms need no tokens. `GET`, `HEAD` and `OPTIONS`
+  always pass: do not change state there. List other origins of your own with `.trust(["https://admin.example.com"])`.
+- **`KeyAuth`** asks for a key in `X-API-Key`, or in the header given with `.header(..)`, and never reads one from the URL.
+- **`BasicAuth`** asks for a user name and password, for which browsers show a window. Serve it over HTTPS only. The handler
+  finds the name with `c.get::<BasicUser>()`.
+- An empty key or password, as from an environment variable that is not set, lets nobody in. `KeyAuth::check` and
+  `BasicAuth::check` take a function instead of a list.
+- `no_auth` is about `Jwt` only, so a route of an app behind `Jwt` can ask for a key instead:
+  `app.get("/metrics", metrics).no_auth().wrap(KeyAuth::new(keys))`.
 
 ### Webhook signatures
 

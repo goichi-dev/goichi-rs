@@ -2,6 +2,7 @@ use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::chain::{OnError, Refusal};
 use crate::conn::ConnState;
 use crate::middleware::{Private, PrivateSeen};
 use crate::router::Params;
@@ -37,6 +38,7 @@ pub struct Context {
     body_limit: usize,
     read_timeout: Duration,
     conn: Arc<ConnState>,
+    on_error: Option<OnError>,
 }
 
 impl Context {
@@ -59,7 +61,17 @@ impl Context {
             body_limit,
             read_timeout,
             conn,
+            on_error: None,
         }
+    }
+
+    pub(crate) fn with_on_error(mut self, on_error: Option<OnError>) -> Self {
+        self.on_error = on_error;
+        self
+    }
+
+    pub(crate) fn on_error(&self) -> Option<&OnError> {
+        self.on_error.as_ref()
     }
 
     pub(crate) fn conn(&self) -> &Arc<ConnState> {
@@ -338,6 +350,10 @@ pub struct Reply {
 }
 
 impl Reply {
+    pub(crate) fn new(status: StatusCode) -> Self {
+        Self { status }
+    }
+
     fn final_status(&self) -> Result<StatusCode> {
         if (200..=599).contains(&self.status.as_u16()) {
             Ok(self.status)
@@ -394,5 +410,8 @@ pub(crate) fn empty(status: StatusCode) -> Response {
 
 pub(crate) fn json_error(status: StatusCode, message: &str) -> Response {
     let body = serde_json::to_vec(&serde_json::json!({ "error": message })).unwrap_or_default();
-    with_body(status, JSON, body.into())
+    let mut res = with_body(status, JSON, body.into());
+    res.extensions_mut()
+        .insert(Refusal(Arc::new(Error::new(status, message))));
+    res
 }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use futures_util::FutureExt;
 use hyper::StatusCode;
-use hyper::header::{ALLOW, HeaderValue};
+use hyper::header::{ALLOW, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue};
 
 use crate::context::{empty, json_error};
 use crate::{Context, Error, Response, Result};
@@ -15,10 +15,15 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 pub(crate) type BoxHandler = Arc<dyn Fn(Context) -> BoxFuture<Result<Response>> + Send + Sync>;
 pub(crate) type BoxMiddleware = Arc<dyn Middleware>;
+pub(crate) type OnError = Arc<dyn Fn(&Error) -> Result<Response> + Send + Sync>;
 
 /// Marks a response made from a handler error or a panic.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Failed;
+
+/// The error a response of goichi's own was made from, for `App::on_error`.
+#[derive(Clone, Debug)]
+pub(crate) struct Refusal(pub(crate) Arc<Error>);
 
 /// Code that runs around a handler.
 ///
@@ -47,8 +52,12 @@ where
 #[derive(Clone)]
 pub(crate) enum Endpoint {
     Handler(BoxHandler),
-    NotFound,
-    Allow { allow: Arc<str>, options: bool },
+    NotFound(Option<BoxHandler>),
+    Allow {
+        allow: Arc<str>,
+        options: bool,
+        handler: Option<BoxHandler>,
+    },
     Preflight,
 }
 
@@ -84,7 +93,8 @@ impl Next {
     /// status the client will get.
     pub fn run(self, c: Context) -> BoxFuture<Response> {
         Box::pin(async move {
-            match self.chain.get(self.index).cloned() {
+            let on_error = c.on_error().cloned();
+            let res = match self.chain.get(self.index).cloned() {
                 Some(middleware) => {
                     let next = Next {
                         chain: self.chain,
@@ -95,13 +105,21 @@ impl Next {
                 }
                 None => match self.endpoint {
                     Endpoint::Handler(handler) => settle(move || handler(c)).await,
-                    Endpoint::NotFound => json_error(StatusCode::NOT_FOUND, "not found"),
+                    Endpoint::NotFound(None) => json_error(StatusCode::NOT_FOUND, "not found"),
+                    Endpoint::NotFound(Some(handler)) => {
+                        with_status(handler, c, StatusCode::NOT_FOUND).await
+                    }
                     Endpoint::Preflight => empty(StatusCode::NO_CONTENT),
-                    Endpoint::Allow { allow, options } => {
-                        let mut res = if options {
-                            empty(StatusCode::NO_CONTENT)
-                        } else {
-                            json_error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
+                    Endpoint::Allow {
+                        allow,
+                        options,
+                        handler,
+                    } => {
+                        let status = StatusCode::METHOD_NOT_ALLOWED;
+                        let mut res = match handler {
+                            _ if options => empty(StatusCode::NO_CONTENT),
+                            Some(handler) => with_status(handler, c, status).await,
+                            None => json_error(status, "method not allowed"),
                         };
                         if let Ok(value) = HeaderValue::from_str(&allow) {
                             res.headers_mut().insert(ALLOW, value);
@@ -109,9 +127,50 @@ impl Next {
                         res
                     }
                 },
+            };
+            match on_error {
+                Some(on_error) => answer_error(&on_error, res),
+                None => res,
             }
         })
     }
+}
+
+async fn with_status(handler: BoxHandler, c: Context, status: StatusCode) -> Response {
+    let mut res = settle(move || handler(c)).await;
+    if res.status() == StatusCode::OK {
+        *res.status_mut() = status;
+    }
+    res
+}
+
+/// Lets the app write the answer to an error in place of goichi. What a middleware said in
+/// headers, such as `Retry-After`, stays.
+pub(crate) fn answer_error(on_error: &OnError, mut res: Response) -> Response {
+    let Some(Refusal(err)) = res.extensions_mut().remove() else {
+        return res;
+    };
+    let mut own = match std::panic::catch_unwind(AssertUnwindSafe(|| on_error(&err))) {
+        Ok(Ok(own)) => own,
+        Ok(Err(err)) => {
+            crate::rt::log_line!("goichi: App::on_error: {}", err.to_string().escape_debug());
+            return res;
+        }
+        Err(_) => {
+            crate::rt::log_line!("goichi: App::on_error panicked");
+            return res;
+        }
+    };
+    let (parts, _) = res.into_parts();
+    for name in parts.headers.keys() {
+        if name != CONTENT_TYPE && name != CONTENT_LENGTH && !own.headers().contains_key(name) {
+            for value in parts.headers.get_all(name) {
+                own.headers_mut().append(name.clone(), value.clone());
+            }
+        }
+    }
+    own.extensions_mut().extend(parts.extensions);
+    own
 }
 
 pub(crate) fn compose(chain: Vec<BoxMiddleware>, handler: BoxHandler) -> BoxHandler {
@@ -150,6 +209,8 @@ pub(crate) fn error_response(err: &Error) -> Response {
         crate::rt::log_line!("goichi: handler error: {}", err.to_string().escape_debug());
     }
     let mut res = json_error(err.status(), &err.client_message());
+    let own = Error::new(err.status(), err.message());
+    res.extensions_mut().insert(Refusal(Arc::new(own)));
     res.extensions_mut().insert(Failed);
     res
 }

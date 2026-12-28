@@ -60,7 +60,9 @@ impl Error {
         &self.message
     }
 
-    pub(crate) fn client_message(&self) -> String {
+    /// The message a client may see: that of a `4xx` error, and the name of the status for any
+    /// other, such as `internal server error`.
+    pub fn client_message(&self) -> String {
         if self.status.is_client_error() {
             self.message.clone()
         } else {
