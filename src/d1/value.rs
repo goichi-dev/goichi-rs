@@ -20,6 +20,15 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    /// How a value is written into a column. A number comes to D1 as `5.0`, which a column of type
+    /// `TEXT` would keep as it is.
+    pub(super) fn place(&self) -> &'static str {
+        match self {
+            Self::Integer(_) => "CAST(? AS INTEGER)",
+            _ => "?",
+        }
+    }
+
     /// Refuses what D1 would store as something else without a word.
     pub(super) fn check(&self) -> std::result::Result<(), &'static str> {
         match self {
@@ -87,21 +96,6 @@ pub fn list<T: Into<Value>>(items: impl IntoIterator<Item = T>) -> Value {
         Ok(text) => Kind::Text(text),
         Err(why) => Kind::Refused(why),
     })
-}
-
-/// The pattern that finds `text` anywhere, for `name LIKE ? ESCAPE '\'`: `%` and `_` in it
-/// stand for themselves.
-pub fn contains(text: &str) -> Value {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('%');
-    for c in text.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    Value(Kind::Text(out))
 }
 
 fn json(kinds: &[Kind]) -> std::result::Result<String, &'static str> {

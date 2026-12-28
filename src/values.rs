@@ -102,6 +102,14 @@ fn elements<'a>(lines: &[Text<'a>]) -> Vec<Text<'a>> {
         .collect()
 }
 
+/// JSON has no `NaN` and no infinity, so a form has none either.
+fn finite(ok: bool) -> Read<()> {
+    if ok {
+        return Ok(());
+    }
+    Err(de::Error::custom("not finite"))
+}
+
 fn first(values: Vec<Text<'_>>) -> One<'_> {
     One(values.into_iter().next().unwrap_or_default())
 }
@@ -152,8 +160,18 @@ impl<'de> de::Deserializer<'de> for One<'de> {
         deserialize_u32 visit_u32
         deserialize_u64 visit_u64
         deserialize_u128 visit_u128
-        deserialize_f32 visit_f32
-        deserialize_f64 visit_f64
+    }
+
+    fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Read<V::Value> {
+        let n: f32 = self.0.parse().map_err(de::Error::custom)?;
+        finite(n.is_finite())?;
+        visitor.visit_f32(n)
+    }
+
+    fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Read<V::Value> {
+        let n: f64 = self.0.parse().map_err(de::Error::custom)?;
+        finite(n.is_finite())?;
+        visitor.visit_f64(n)
     }
 
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Read<V::Value> {
@@ -210,9 +228,19 @@ impl<'de> de::Deserializer<'de> for Values<'de> {
     type Error = Fault;
 
     first_of! {
-        deserialize_any deserialize_bool deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64
+        deserialize_str deserialize_string deserialize_char deserialize_bytes deserialize_byte_buf
+        deserialize_bool deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64
         deserialize_i128 deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 deserialize_u128
         deserialize_f32 deserialize_f64
+    }
+
+    /// Without a type to read, as in a field with `#[serde(flatten)]`, one value is a text and
+    /// several are a list, so that none is dropped.
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Read<V::Value> {
+        if self.values.len() > 1 {
+            return self.deserialize_seq(visitor);
+        }
+        self.named(|values| first(values).deserialize_any(visitor))
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Read<V::Value> {
@@ -262,6 +290,6 @@ impl<'de> de::Deserializer<'de> for Values<'de> {
     }
 
     forward_to_deserialize_any! {
-        char str string bytes byte_buf unit unit_struct tuple_struct map struct identifier
+        unit unit_struct tuple_struct map struct identifier
     }
 }

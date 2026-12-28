@@ -119,7 +119,9 @@ pub use validate::Validate;
 /// What the derive macros call. Not part of the API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::describe::{Describe, Describer, Fact, Facts, InputDocs, NoFacts, Part, Type};
+    pub use crate::describe::{
+        Describe, Describer, Fact, Facts, InputDocs, NoFacts, NoSchema, OwnSchema, Part, Type,
+    };
     pub use crate::input::{body, header, path, query};
     pub use serde;
 }

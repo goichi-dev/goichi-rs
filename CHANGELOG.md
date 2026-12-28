@@ -58,7 +58,11 @@ While the version is `0.0.x`, any release may contain breaking changes.
 ### Changed
 
 - **HTML gets a `Content-Security-Policy`**, `default-src 'self'; style-src 'self' 'unsafe-inline';`, as in goichi for Go. A page with
-  scripts written into it, or with files from another site, needs a policy of its own: a header the app sets stays.
+  scripts written into it, or with files from another site, needs a policy of its own: a header the app sets stays. Pages that come
+  through `Proxy` are left as they are.
+- Over HTTP/2 a handler finds the host in the header `Host`, as over HTTP/1. HTTP/2 names it elsewhere, and it was missing.
+- The API reference shows an answer as it is written and a request as it is read. A type that is not the same in both, such as one with
+  `#[serde(skip_serializing)]`, is there twice, the one of the answers as `<name>Output`.
 - An upstream of `Proxy` may be silent for 60 seconds in the middle of an answer, where it had no limit. An event stream
   that is quiet for longer needs `stream_timeout`, or a comment line now and then.
 - `TcpProxy` closes its open connections and ends its health checks when it stops, and `build` panics for a target that is not `host:port`, such as
@@ -66,6 +70,10 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Security
 
+- `Logger` wrote bytes above ASCII in a path as the client sent them, and some of them steer a terminal. It encodes them now. Affects 0.0.1 to
+  0.0.18.
+- Behind `Jwt` a preflight request without a token told which paths exist: it got `204` for those and `404` for others. It gets `204` for each now.
+  Affects 0.0.1 to 0.0.18.
 - The pages of the API reference loaded the newest Scalar and Swagger UI from a CDN, whatever it held. They ask for one version now, which the
   browser checks against a hash, and Scalar's own services, which take a copy of the API document, are off. Affects 0.0.1 to 0.0.18.
 - `Cors` took the origin `"null"` together with `allow_credentials(true)`, which let any site read answers as the
@@ -74,6 +82,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Fixed
 
+- `Proxy` lost the host of a client that speaks HTTP/2: the upstream got its own address as `Host` and no `X-Forwarded-Host`. It also sends the
+  cookies of such a client in one header now, as HTTP/1 asks.
 - `Balance::LeastConn` counted a request on its upstream until the answer began, and not until it ended. Long downloads, event streams and
   WebSockets count now.
 - The API reference calls an unnamed catch-all `wildcard`; its path was `/files/{}`, which is not valid.

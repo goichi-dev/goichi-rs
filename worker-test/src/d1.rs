@@ -1,6 +1,6 @@
 //! Runs `goichi::d1` against the D1 of `wrangler dev` and answers with what is wrong.
 
-use goichi::d1::{Db, Error, ErrorKind, contains, list};
+use goichi::d1::{Db, Error, ErrorKind, list};
 use goichi::{Context, Response};
 use serde::{Deserialize, Serialize};
 
@@ -130,7 +130,7 @@ pub async fn check(c: Context) -> goichi::Result<Response> {
     let found: Vec<i64> = db
         .query("SELECT left FROM orders WHERE left IN (SELECT value FROM json_each(?))")
         .bind(list([3, 4, 1000]))
-        .push_if(Some(contains("%_\\")), " AND code LIKE ? ESCAPE '\\'")
+        .push_if(Some("%_\\"), " AND instr(lower(code), lower(?)) > 0")
         .push_if(None::<i64>, " AND id = ?")
         .push(" ORDER BY left")
         .all()
@@ -214,6 +214,32 @@ pub async fn check(c: Context) -> goichi::Result<Response> {
             .await?;
         same!(kept, Some((number.abs(), "integer".to_owned())));
     }
+    #[derive(serde::Serialize)]
+    struct Code {
+        code: i64,
+    }
+    db.query("DROP TABLE IF EXISTS codes").run().await?;
+    db.query("CREATE TABLE codes (code TEXT)").run().await?;
+    let codes = [Code { code: 1 }, Code { code: 2 }];
+    db.insert_all("codes", &codes).run().await?;
+    db.insert("codes", &Code { code: 3 }).run().await?;
+    db.update("codes", &Code { code: 4 }, "code = ?")
+        .bind("2")
+        .must_change()
+        .run()
+        .await?;
+    let kept: Vec<String> = db
+        .query("SELECT code FROM codes ORDER BY code")
+        .all()
+        .await?;
+    same!(kept, ["1", "3", "4"]);
+    let seven: Option<(i64, i64)> = db
+        .query("SELECT CAST(? AS INTEGER) / 2, count(*) FROM codes WHERE code = CAST(? AS INTEGER)")
+        .bind(7)
+        .bind(3)
+        .one()
+        .await?;
+    same!(seven, Some((3, 1)));
     for number in [0.1, -1.5e300, 5e-324, 1e21] {
         let back: Option<f64> = db.query("SELECT ?").bind(number).one().await?;
         same!(back, Some(number));

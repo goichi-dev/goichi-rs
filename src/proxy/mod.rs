@@ -30,7 +30,7 @@ use balance::{Active, Pool};
 pub use balance::{Balance, HealthCheck, Target};
 pub use tcp::{TcpConn, TcpProxy, TcpProxyBuilder};
 
-use crate::chain::BoxHandler;
+use crate::chain::{BoxHandler, Proxied};
 use crate::context::RequestBody;
 use crate::forwarded::{Cidr, canonical, client_ip, is_trusted};
 use crate::{Body, BoxError, BoxFuture, Context, Error, Response, Result, RouteInfo};
@@ -393,6 +393,7 @@ impl Proxy {
                         return Ok(Response::from_parts(parts, Body::empty()));
                     }
                     strip_hop_by_hop(res.headers_mut());
+                    res.extensions_mut().insert(Proxied);
                     let limit = inner.stream_timeout;
                     return Ok(res.map(|body| Body::new(Answer::new(body, limit, active))));
                 }
@@ -763,6 +764,17 @@ fn prepare_headers(headers: &mut HeaderMap, upgrade: bool, fwd: &Forwarded, host
     if upgrade && let Some(value) = upgrade_value {
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, value);
+    }
+
+    let cookies: Vec<&[u8]> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect();
+    if cookies.len() > 1
+        && let Ok(cookies) = HeaderValue::from_bytes(&cookies.join(&b"; "[..]))
+    {
+        headers.insert(header::COOKIE, cookies);
     }
 
     let disguised: Vec<HeaderName> = headers

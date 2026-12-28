@@ -155,7 +155,8 @@ macro_rules! route_options {
             /// only pages of the host in the request's `Host` header may, so
             /// list your origin when a proxy in front changes `Host`. Clients
             /// that send no `Origin`, as those outside a browser, are not
-            /// affected, nor are routes that are not a WebSocket.
+            /// affected, nor are routes that are not a WebSocket, those of
+            /// `App::proxy` included.
             #[cfg(not(target_family = "wasm"))]
             pub fn ws_origins<I, S>(self, origins: I) -> Self
             where
@@ -170,7 +171,8 @@ macro_rules! route_options {
             /// The most sockets this WebSocket route keeps open at once, 10 000
             /// by default. Over it the upgrade gets `503`. They are not part of
             /// `Config::max_connections`, so open sockets never keep the app from
-            /// answering other requests.
+            /// answering other requests. Sockets that `App::proxy` passes on are
+            /// not counted.
             ///
             /// # Panics
             ///

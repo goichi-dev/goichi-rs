@@ -735,7 +735,7 @@ The rules are `required`, `omitempty`, `email`, `url`, `uuid`, `numeric`, `alpha
 `len`, `gt`, `gte`, `lt`, `lte` and `one_of`; `goichi::validate` in the
 [reference](https://docs.rs/goichi/latest/goichi/validate/) says what each passes. A rule that does not exist, and one
 that makes no sense for the type of its field, is a compile error. An empty string passes the rules for a form, such as
-`email` and `one_of`: add `required` when there has to be a value.
+`email` and `url`, but not `one_of`: add `required` when there has to be a value.
 
 `bind` reads a `multipart/form-data` or `application/x-www-form-urlencoded` body as a form and any other as
 JSON, and `c.bind_query()` reads the query string:
@@ -758,9 +758,10 @@ app.get("/search", |c: Context| async move {
 ```
 
 A field a client may leave out is an `Option` or has `#[serde(default)]`; a box that is not ticked in a browser is
-left out. A value of the wrong type is a `400` that names the field. Files are read with `c.form_file()`.
+left out. A value of the wrong type is a `400` that names the field. A form is text, so a struct inside a field with `#[serde(flatten)]` can
+take texts only from it, no numbers. Files are read with `c.form_file()`.
 
-A type that holds rules is checked wherever it is a field, also in an `Option`, a list or a map. For a rule of
+A type that holds rules is checked wherever it is a field, also in an `Option`, a list or a map, but not in a tuple or a variant of an enum. For a rule of
 your own, such as an end that has to be after a start, implement `Validate` by hand. `value.validate()` checks a value that did not come from
 a body, and `c.bind_json()` reads one without checking it. With `#[derive(JsonSchema)]` on the same struct the API
 reference shows `required`, `email` and `url`.

@@ -24,7 +24,9 @@ use tokio::net::TcpListener;
 #[cfg(not(target_family = "wasm"))]
 use tokio::sync::{Semaphore, mpsc};
 
-use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, OnError, answer_error, compose};
+use crate::chain::{
+    BoxHandler, BoxMiddleware, Endpoint, Next, OnError, Proxied, answer_error, compose,
+};
 #[cfg(not(target_family = "wasm"))]
 use crate::conn::{ActiveBody, Guarded, Open, PerIp};
 use crate::conn::{ConnState, Limits};
@@ -1149,6 +1151,7 @@ impl Server {
         if grpc {
             res = grpc_status(res);
         }
+        let own = res.extensions().get::<Proxied>().is_none();
         let headers = res.headers_mut();
         if self.security_headers {
             for (name, value) in SECURITY_HEADERS {
@@ -1159,7 +1162,7 @@ impl Server {
             if let Some(hsts) = hsts {
                 headers.entry(STRICT_TRANSPORT_SECURITY).or_insert(hsts);
             }
-            if is_html(headers) {
+            if own && is_html(headers) {
                 headers
                     .entry(CONTENT_SECURITY_POLICY)
                     .or_insert(HeaderValue::from_static(CONTENT_POLICY));
@@ -1230,7 +1233,8 @@ fn is_html(headers: &hyper::HeaderMap) -> bool {
 }
 
 /// Makes `Host` name the host of the request target when that has one, as RFC
-/// 9112 asks, so nothing reads one host while the cache key holds another. A
+/// 9112 asks, so nothing reads one host while the cache key holds another. HTTP/2
+/// names it there only. A
 /// request with two `Host` headers and no such target is refused.
 fn one_host(req: &mut Request<crate::Inbound>) -> bool {
     let target = req.uri().authority().map(|a| {
@@ -1239,9 +1243,7 @@ fn one_host(req: &mut Request<crate::Inbound>) -> bool {
     });
     match target {
         Some(Ok(host)) => {
-            if req.headers().contains_key(HOST) {
-                req.headers_mut().insert(HOST, host);
-            }
+            req.headers_mut().insert(HOST, host);
             true
         }
         Some(Err(_)) => false,

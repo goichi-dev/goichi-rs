@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::row::{Cell, read};
 use super::value::Kind::{self, Blob, Integer, Null, Real, Text};
-use super::{Db, Error, ErrorKind, Query, contains, guard, list};
+use super::{Db, Error, ErrorKind, Query, guard, list};
 
 fn text(s: &str) -> Kind {
     Text(s.into())
@@ -60,7 +60,7 @@ fn a_struct_is_written_and_read_by_its_names() {
     query.check().unwrap();
     assert_eq!(
         query.sql,
-        r#"INSERT INTO "orders" ("id", "customer_name", "total", "paid", "status") VALUES (?, ?, ?, ?, ?)"#
+        r#"INSERT INTO "orders" ("id", "customer_name", "total", "paid", "status") VALUES (CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), ?)"#
     );
     let kinds = [
         Integer(7),
@@ -88,7 +88,7 @@ fn a_struct_is_written_and_read_by_its_names() {
     assert!(
         query
             .sql
-            .starts_with(r#"UPDATE "a""b" SET "id" = ?, "customer_name" = ?"#)
+            .starts_with(r#"UPDATE "a""b" SET "id" = CAST(? AS INTEGER), "customer_name" = ?"#)
     );
     assert!(query.sql.ends_with(r#""status" = ? WHERE id = ?"#));
     assert_eq!(query.values.len(), 6);
@@ -193,7 +193,6 @@ fn values_that_d1_would_change_are_refused() {
     }
     assert_eq!(list([Some(1), None]).0, text("[1,null]"));
     assert_eq!(list(["a\"b", "ก"]).0, text(r#"["a\"b","ก"]"#));
-    assert_eq!(contains(r"50%_\").0, text(r"%50\%\_\\%"));
 
     let many = (0..101).fold(db.query("SELECT 1"), |q, i| q.bind(i));
     assert!(why(many).starts_with("the statement has 101 values"));

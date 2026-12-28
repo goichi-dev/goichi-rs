@@ -49,7 +49,7 @@
 //! whatever it holds.
 //!
 //! The fields of a struct that has rules itself are checked too, also in an `Option`, `Box`, `Rc`, `Arc`, list, set or
-//! map, but not in a tuple or a type of another crate. Names in messages are the ones serde reads.
+//! map, but not in a tuple, a variant of an enum or a type of another crate: implement `Validate` for those. Names in messages are the ones serde reads.
 //!
 //! The check stops after 100 failures and ends the list with `and more`, so that a long list of
 //! bad items does not make a long answer.
@@ -507,7 +507,13 @@ macro_rules! numbers {
 numbers!(Whole, 0, i128::from => i8 i16 i32 i64 i128 u8 u16 u32 u64);
 numbers!(Whole, 0, |n| n as i128 => isize usize);
 numbers!(Whole, 0, |n| i128::try_from(n).unwrap_or(i128::MAX) => u128);
-numbers!(Real, 0.0, f64::from => f32 f64);
+numbers!(Real, 0.0, f64::from => f64);
+numbers!(Real, 0.0, as_written => f32);
+
+/// The `f64` with the digits of `n`: `f64::from(0.1_f32)` is above `0.1`.
+fn as_written(n: f32) -> f64 {
+    n.to_string().parse().unwrap_or_else(|_| f64::from(n))
+}
 
 macro_rules! strings {
     ($($t:ty)*) => {$(

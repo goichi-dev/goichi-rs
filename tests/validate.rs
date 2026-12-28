@@ -152,6 +152,10 @@ fn numbers_are_compared_exactly_and_nan_passes_nothing() {
     ];
     assert!(nan.iter().all(|f| !f.is_empty()), "{nan:?}");
     assert_eq!(one!(f64, [max = 1], f64::INFINITY), "v must be <= 1");
+    assert_eq!(one!(f32, [lte = 0.1], 0.1), "");
+    assert_eq!(one!(f32, [gte = 0.7], 0.7), "");
+    assert_eq!(one!(f32, [gt = 0.1], 0.1), "v must be > 0.1");
+    assert_eq!(one!(f32, [lt = 0.7], 0.7), "v must be < 0.7");
 }
 
 #[derive(Validate, Deserialize)]
@@ -451,13 +455,13 @@ const SEARCHES: [(&str, u16, &str); 19] = [
     ),
     (
         "text=a&price=NaN",
-        422,
-        r#"{"error":"validation failed: price must be >= 1; price must be <= 100"}"#,
+        400,
+        r#"{"error":"invalid value for field price"}"#,
     ),
     (
         "text=a&price=inf",
-        422,
-        r#"{"error":"validation failed: price must be <= 100"}"#,
+        400,
+        r#"{"error":"invalid value for field price"}"#,
     ),
     (
         "text=a&sort=left",
@@ -565,5 +569,60 @@ async fn a_name_from_the_client_is_shown_only_when_it_is_short_and_plain() {
             .body(String::new())
             .unwrap();
         assert_eq!(app.test(request).await.unwrap().body(), answer);
+    }
+}
+
+#[derive(Deserialize, serde::Serialize, Validate)]
+struct Part {
+    sku: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+#[derive(Deserialize, serde::Serialize, Validate)]
+struct Whole {
+    #[serde(flatten)]
+    part: Part,
+    weight: Option<f64>,
+}
+
+#[tokio::test]
+async fn a_form_drops_nothing_it_cannot_read() {
+    let mut app = App::new();
+    app.get("/", |c: Context| async move {
+        c.json(&c.bind_query::<Whole>()?)
+    });
+    for (query, status, answer) in [
+        (
+            "sku=a&tags=x&tags=y&weight=1.5",
+            200,
+            r#"{"sku":"a","tags":["x","y"],"weight":1.5}"#,
+        ),
+        ("sku=a&sku=b", 400, r#"{"error":"invalid value"}"#),
+        (
+            "sku=a&weight=NaN",
+            400,
+            r#"{"error":"invalid value for field weight"}"#,
+        ),
+        (
+            "sku=a&weight=-inf",
+            400,
+            r#"{"error":"invalid value for field weight"}"#,
+        ),
+        (
+            "sku=a&weight=1e999",
+            400,
+            r#"{"error":"invalid value for field weight"}"#,
+        ),
+    ] {
+        let request = Request::get(format!("/?{query}"))
+            .body(String::new())
+            .unwrap();
+        let got = app.test(request).await.unwrap();
+        assert_eq!(
+            (got.status().as_u16(), &got.body()[..]),
+            (status, answer.as_bytes()),
+            "{query}"
+        );
     }
 }

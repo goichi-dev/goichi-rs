@@ -28,8 +28,12 @@
 //!
 //! The text of a statement is `&'static str`, so nothing a client sent can become part of it.
 //! What D1 would change without a word is an error, on the way in and on the way out: an
-//! integer above 2^53, a number that is not finite, `NULL` for a field that is no `Option`, a
-//! column missing for a field, and two columns of one name.
+//! integer above 2^53, a number that is not finite, `NULL` or no column at all for a field that is no
+//! `Option`, and two columns of one name.
+//!
+//! D1 knows one type of number, that of JavaScript, so `5` arrives as `5.0`. `insert` and `update` make it
+//! whole again. In SQL of your own it matters in three places: where it is divided, joined to a text, or
+//! compared with a column of type `TEXT`. Write `CAST(? AS INTEGER)` there, or bind it as text.
 
 mod columns;
 mod row;
@@ -40,7 +44,7 @@ use std::fmt;
 use serde::Serialize;
 
 use value::Kind;
-pub use value::{Value, contains, list};
+pub use value::{Value, list};
 
 const MAX_VALUES: usize = 100;
 const MAX_BYTES: usize = 2_000_000;
@@ -182,11 +186,12 @@ impl Db {
             Ok(columns) if columns.is_empty() => query.fail("the row has no columns to write"),
             Ok(columns) => {
                 let names: Vec<_> = columns.iter().map(|(name, _)| *name).collect();
+                let places: Vec<_> = columns.iter().map(|(_, kind)| kind.place()).collect();
                 query.sql = format!(
                     "INSERT INTO {} ({}) VALUES ({})",
                     quoted(table),
                     names_of(&names),
-                    vec!["?"; names.len()].join(", ")
+                    places.join(", ")
                 );
                 query.values = columns.into_iter().map(|(_, kind)| kind).collect();
             }
@@ -234,7 +239,7 @@ impl Db {
             Ok(columns) => {
                 let set: Vec<_> = columns
                     .iter()
-                    .map(|(name, _)| format!("{} = ?", quoted(name)))
+                    .map(|(name, kind)| format!("{} = {}", quoted(name), kind.place()))
                     .collect();
                 query.sql = format!(
                     "UPDATE {} SET {} WHERE {condition}",
@@ -311,7 +316,8 @@ pub struct Query<'a> {
 }
 
 impl Query<'_> {
-    /// The value of the next `?`.
+    /// The value of the next `?`. D1 takes a whole number as `5.0`: write `CAST(? AS INTEGER)` to divide with it or
+    /// to compare it with text.
     pub fn bind(mut self, value: impl Into<Value>) -> Self {
         self.values.push(value.into().0);
         self
@@ -329,7 +335,7 @@ impl Query<'_> {
     /// db.query("SELECT id, customer FROM orders WHERE shop = ?")
     ///     .bind(shop)
     ///     .push_if(search.status, " AND status = ?")
-    ///     .push_if(search.text.as_deref().map(d1::contains), " AND customer LIKE ? ESCAPE '\\'")
+    ///     .push_if(search.text, " AND instr(lower(customer), lower(?)) > 0")
     ///     .push(" ORDER BY id DESC")
     ///     .page(search.page, 20)
     /// ```
@@ -410,6 +416,7 @@ fn guard(at: usize) -> String {
 mod run {
     use serde::de::DeserializeOwned;
     use worker::send::SendFuture;
+    use worker::wasm_bindgen::JsValue;
     use worker::{D1Database, D1PreparedStatement, D1Result, D1Type, Env};
 
     use super::row::{self, Cell};
@@ -446,7 +453,8 @@ mod run {
         }
 
         /// Runs statements that write in one request: all of them count or none. The answer has
-        /// one entry for each. Rows of a `SELECT` or `RETURNING` are not given back.
+        /// one entry for each. Rows of a `SELECT` or `RETURNING` are not given back, and a query of another
+        /// database is an error.
         ///
         /// ```ignore
         /// let done = db
@@ -471,6 +479,10 @@ mod run {
                     ..err
                 };
                 query.check().map_err(which)?;
+                let (own, other): (&JsValue, &JsValue) = (self.0.as_ref(), query.db.0.as_ref());
+                if own != other {
+                    return Err(which(Error::misuse("it belongs to another database")));
+                }
                 statements.push(self.prepare(&query).map_err(which)?);
                 guards.push(false);
                 if query.must_change {
