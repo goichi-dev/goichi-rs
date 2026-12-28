@@ -8,10 +8,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::header::{
-    ACCEPT_RANGES, CONNECTION, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LANGUAGE,
-    CONTENT_LENGTH, CONTENT_LOCATION, CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG,
-    HOST, HeaderName, HeaderValue, LAST_MODIFIED, STRICT_TRANSPORT_SECURITY, TRAILER,
-    TRANSFER_ENCODING,
+    ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH,
+    CONTENT_LOCATION, CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HOST, HeaderName,
+    HeaderValue, LAST_MODIFIED, STRICT_TRANSPORT_SECURITY, TRAILER, TRANSFER_ENCODING,
 };
 #[cfg(not(target_family = "wasm"))]
 use hyper::service::service_fn;
@@ -965,7 +964,7 @@ pub(crate) async fn serve_connection<I>(
                 state.upgrade();
             } else if close {
                 res.headers_mut()
-                    .insert(CONNECTION, HeaderValue::from_static("close"));
+                    .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
             }
             let events = get && is_event_stream(&res);
             Ok::<_, Infallible>(res.map(|body| ActiveBody::new(body, active, events)))
