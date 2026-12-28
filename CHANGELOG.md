@@ -18,6 +18,10 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `Context::bind_query` does the same for the query string. The rules and their
   messages are those of goichi in Go; a rule that does not exist or does not fit its field does not compile. The
   derive macro comes from the new crate `goichi-macros`. See `goichi::validate`.
+- `Csrf` refuses requests that change something and come from another site, `KeyAuth` asks for an API key and
+  `BasicAuth` for a user name and password, as the middleware of goichi in Go.
+- `App::on_error` writes the answer to every error, `App::not_found` and `App::method_not_allowed` those to an unknown
+  path and method. `Error::client_message` is the message a client may see.
 - **Queries to Cloudflare D1** with the new feature `d1`: `goichi::d1::Db` binds values, reads rows into your own types,
   writes a struct with `insert`, `insert_all` and `update`, and runs a `batch` that is written whole or not at all.
   What D1 changes without a word, such as an integer above 2^53, is an error. See `docs/workers.md`.

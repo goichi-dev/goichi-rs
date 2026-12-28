@@ -232,6 +232,12 @@ fn answers_as_a_server(s: &Servers) {
         ("/cors", &["Origin: https://evil.test"]),
         ("/cors", &["Origin: null"]),
         ("/refused", &[]),
+        ("/key", &[]),
+        ("/key", &["X-API-Key: partner"]),
+        ("/key", &["X-API-Key: other"]),
+        ("/user", &[]),
+        ("/user", &["Authorization: Basic aWNoaTpwYXNz"]),
+        ("/user", &["Authorization: Basic aWNoaTpvdGhlcg=="]),
         ("/id", &[]),
         ("/slow", &[]),
         ("/events", &[]),
@@ -280,6 +286,10 @@ fn answers_as_a_server(s: &Servers) {
         ("/hook", b"{}", &["webhook-id: 1", "webhook-timestamp: 1"]),
         ("/graphql", query, &[JSON]),
         ("/graphql", b"{", &[JSON]),
+        ("/change", b"", &["Origin: http://app.test"]),
+        ("/change", b"", &["Origin: https://evil.test"]),
+        ("/change", b"", &["Sec-Fetch-Site: cross-site"]),
+        ("/change", b"", &[]),
     ];
     for (target, body, headers) in posts {
         same(s, "POST", target, body, headers);

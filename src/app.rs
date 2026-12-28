@@ -24,7 +24,7 @@ use tokio::net::TcpListener;
 #[cfg(not(target_family = "wasm"))]
 use tokio::sync::{Semaphore, mpsc};
 
-use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, compose};
+use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, OnError, answer_error, compose};
 #[cfg(not(target_family = "wasm"))]
 use crate::conn::{ActiveBody, Guarded};
 use crate::conn::{ConnState, Limits};
@@ -116,6 +116,7 @@ pub struct App {
     pub(crate) routes: Vec<RouteEntry>,
     groups: Vec<GroupEntry>,
     middleware: Vec<BoxMiddleware>,
+    answers: Answers,
     docs: Vec<Docs>,
     #[cfg(feature = "mqtt")]
     mqtt: Vec<crate::mqtt::Mqtt>,
@@ -126,6 +127,14 @@ pub struct App {
     stop: Stop,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) tester: Option<Arc<Server>>,
+}
+
+/// The app's own answers in place of goichi's.
+#[derive(Clone, Default)]
+struct Answers {
+    not_found: Option<BoxHandler>,
+    method_not_allowed: Option<BoxHandler>,
+    on_error: Option<OnError>,
 }
 
 /// Routes sharing a path prefix and middleware. Created by `App::group`.
@@ -441,6 +450,7 @@ impl App {
             routes: Vec::new(),
             groups: Vec::new(),
             middleware: Vec::new(),
+            answers: Answers::default(),
             docs: Vec::new(),
             #[cfg(feature = "mqtt")]
             mqtt: Vec::new(),
@@ -455,6 +465,59 @@ impl App {
     /// see `404`, `405` and `OPTIONS` answers too.
     pub fn wrap(&mut self, middleware: impl Middleware) -> &mut Self {
         self.middleware.push(Arc::new(middleware));
+        self
+    }
+
+    /// Answers a request that matches no route, instead of `404 {"error":"not found"}`. An answer with
+    /// status `200` is sent as `404`; any other status stays. App middleware runs before it, so
+    /// behind `Jwt` only a client with a token gets here.
+    ///
+    /// To serve the page of a single-page app under every path, use a route `/*path`.
+    pub fn not_found<F, Fut>(&mut self, handler: F) -> &mut Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        self.answers.not_found = Some(Arc::new(move |c| Box::pin(handler(c))));
+        self
+    }
+
+    /// Answers a request whose path has a route, but none for its method, instead of
+    /// `405 {"error":"method not allowed"}`. An answer with status `200` is sent as `405`; any other
+    /// status stays. The header `Allow` is set for you.
+    pub fn method_not_allowed<F, Fut>(&mut self, handler: F) -> &mut Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        self.answers.method_not_allowed = Some(Arc::new(move |c| Box::pin(handler(c))));
+        self
+    }
+
+    /// Writes the answer to every error in place of goichi's `{"error":"..."}`: errors that handlers and middleware
+    /// return, panics, and what goichi refuses itself, such as `404`, `413` or the `401` of `Jwt`. Headers a middleware
+    /// set, such as `WWW-Authenticate` or `Retry-After`, are kept.
+    ///
+    /// The message of an error with status `5xx` can hold internal details. It is in the log already: send
+    /// `client_message` to the client.
+    ///
+    /// ```
+    /// use goichi::{App, Reply};
+    ///
+    /// let mut app = App::new();
+    /// app.on_error(|err, reply| {
+    ///     reply.json(&serde_json::json!({ "code": err.status().as_u16(), "message": err.client_message() }))
+    /// });
+    /// ```
+    ///
+    /// A client of gRPC gets its `grpc-status` as before. When the handler fails, goichi's own answer is sent.
+    pub fn on_error(
+        &mut self,
+        handler: impl Fn(&crate::Error, crate::Reply) -> Result<Response> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.answers.on_error = Some(Arc::new(move |err| {
+            handler(err, crate::Reply::new(err.status()))
+        }));
         self
     }
 
@@ -821,6 +884,7 @@ pub(crate) struct Server {
     router: Router,
     routes: Vec<CompiledRoute>,
     middleware: Arc<[BoxMiddleware]>,
+    answers: Answers,
     body_limit: usize,
     stop: Stop,
 }
@@ -875,6 +939,7 @@ impl Server {
             router: app.router,
             routes,
             middleware: app.middleware.into(),
+            answers: app.answers,
             body_limit: app.body_limit,
             stop: app.stop,
         }
@@ -900,11 +965,17 @@ impl Server {
             .and_then(|tls| tls.hsts.clone());
         let bodyless = req.method() == Method::HEAD && req.version() == Version::HTTP_2;
         let (endpoint, params, route) = self.resolve(&req);
-        let ctx = Context::new(req, params, route, self.body_limit, self.limits.read, conn);
+        let on_error = self.answers.on_error.as_ref().filter(|_| !grpc);
+        let ctx = Context::new(req, params, route, self.body_limit, self.limits.read, conn)
+            .with_on_error(on_error.cloned());
         let mut res = if one_host {
             Next::new(self.middleware.clone(), endpoint).run(ctx).await
         } else {
-            json_error(StatusCode::BAD_REQUEST, "malformed request")
+            let res = json_error(StatusCode::BAD_REQUEST, "malformed request");
+            match on_error {
+                Some(on_error) => answer_error(on_error, res),
+                None => res,
+            }
         };
         if grpc {
             res = grpc_status(res);
@@ -932,7 +1003,8 @@ impl Server {
 
     fn resolve(&self, req: &Request<crate::Inbound>) -> (Endpoint, Params, Option<Arc<RouteInfo>>) {
         let Some(found) = self.router.find(req.uri().path()) else {
-            return (Endpoint::NotFound, Vec::new(), None);
+            let endpoint = Endpoint::NotFound(self.answers.not_found.clone());
+            return (endpoint, Vec::new(), None);
         };
         let method = req.method();
         let id = found
@@ -966,6 +1038,7 @@ impl Server {
                 let endpoint = Endpoint::Allow {
                     allow: allow.into(),
                     options: method == Method::OPTIONS,
+                    handler: self.answers.method_not_allowed.clone(),
                 };
                 (endpoint, found.params, None)
             }

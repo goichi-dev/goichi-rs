@@ -3,27 +3,34 @@
 //! serves.
 
 mod allowed_hosts;
+mod basic_auth;
 pub(crate) mod cache;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod compress;
 mod cors;
+mod csrf;
 pub(crate) mod idempotency;
 mod jwt;
 mod kept;
+mod key_auth;
 mod logger;
 mod ratelimit;
 mod request_id;
+mod secret;
 mod timeout;
 mod webhook;
 
 pub use allowed_hosts::AllowedHosts;
+pub use basic_auth::{BasicAuth, BasicUser};
 pub(crate) use cache::PrivateSeen;
 pub use cache::{Cache, CacheStore, Private};
 #[cfg(not(target_family = "wasm"))]
 pub use compress::Compress;
 pub use cors::Cors;
+pub use csrf::Csrf;
 pub use idempotency::{Idempotency, IdempotencyStore, Reserved};
 pub use jwt::{Algorithm, Claims, Jwt};
+pub use key_auth::KeyAuth;
 pub use logger::Logger;
 pub use ratelimit::{RateLimit, RateLimitStore};
 pub use request_id::{RequestId, RequestIdValue};

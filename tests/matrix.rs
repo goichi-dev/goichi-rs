@@ -29,8 +29,8 @@ use common::start;
 use connect_echo::EchoExt;
 use futures_util::future::join_all;
 use goichi::middleware::{
-    AllowedHosts, Cache, Compress, Cors, Idempotency, Jwt, RateLimit, RequestId, Timeout, Webhook,
-    WebhookScheme,
+    AllowedHosts, BasicAuth, Cache, Compress, Cors, Csrf, Idempotency, Jwt, KeyAuth, RateLimit,
+    RequestId, Timeout, Webhook, WebhookScheme,
 };
 use goichi::proxy::Proxy;
 use goichi::sse::SseEvent;
@@ -721,6 +721,94 @@ async fn an_unsigned_webhook_runs_nothing() {
                         &what,
                     )
                     .await;
+                }),
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_a_key_or_password_nothing_runs() {
+    let basic = |text: &str| {
+        let text = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, text);
+        format!("Basic {text}")
+    };
+    let key = |key: &str| ("X-API-Key", key.to_owned());
+    let user = |text: &str| ("Authorization", basic(text));
+    let guards = [
+        (
+            "KeyAuth",
+            layer(KeyAuth::new(["only-key"])),
+            key("only-key"),
+            [key("only-ke"), key("only-key,only-key"), key("null")],
+        ),
+        (
+            "BasicAuth",
+            layer(BasicAuth::new([("ichi", "pass")])),
+            user("ichi:pass"),
+            [user("ichi:"), user("ichi:pass:"), user("ichi")],
+        ),
+    ];
+    for (name, guard, (header, good_value), forged) in &guards {
+        for place in PLACES {
+            join_all(
+                SERVED
+                    .iter()
+                    .filter(|s| placed(**s, place))
+                    .map(|&served| async move {
+                        let what = format!("{served:?} behind {name} on {place:?}");
+                        let t = target(served, place, std::slice::from_ref(guard)).await;
+                        let good = Req::to(served);
+                        permitted(&t, &good.clone().with(header, good_value), &what).await;
+                        refused(&t, &attacks(&good), &what).await;
+                        for (header, value) in forged {
+                            let sent = good.clone().with(header, value);
+                            refused(&t, &[sent.clone(), sent.preflight()], &what).await;
+                        }
+                        let query = format!("{}?{header}={good_value}", good.path);
+                        refused(&t, &[good.path(query.replace(' ', "%20"))], &what).await;
+                    }),
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_from_another_site_runs_nothing() {
+    for place in PLACES {
+        join_all(
+            SERVED
+                .iter()
+                .filter(|s| placed(**s, place))
+                .map(|&served| async move {
+                    let what = format!("{served:?} behind Csrf on {place:?}");
+                    let t = target(served, place, &[layer(Csrf::new())]).await;
+                    let good = Req::to(served);
+                    let own = good.clone().with("Origin", "http://localhost");
+                    permitted(&t, &own, &what).await;
+                    let changes: Vec<Req> = attacks(&good)
+                        .into_iter()
+                        .filter(|r| !["GET", "HEAD", "OPTIONS"].contains(&r.method.as_str()))
+                        .collect();
+                    assert!(changes.len() > 10, "{what}");
+                    for (name, value) in [
+                        ("Origin", "https://evil.example"),
+                        ("Origin", "null"),
+                        ("Origin", "http://localhost.evil.example"),
+                        ("Sec-Fetch-Site", "cross-site"),
+                        ("Sec-Fetch-Site", "same-site"),
+                    ] {
+                        let sent: Vec<Req> = changes
+                            .iter()
+                            .map(|r| {
+                                let mut r = r.clone();
+                                r.headers.retain(|(n, _)| n != "Origin");
+                                r.with(name, value)
+                            })
+                            .collect();
+                        refused(&t, &sent, &what).await;
+                    }
                 }),
         )
         .await;

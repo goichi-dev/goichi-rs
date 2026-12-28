@@ -21,7 +21,7 @@ use crate::app::{Server, serve_connection};
 use crate::context::decode_form;
 use crate::file::{ByteRange, attachment, clean_name, parse_range};
 use crate::forwarded::{Cidr, canonical, client_ip};
-use crate::middleware::{AllowedHosts, Jwt, cache, compress, idempotency};
+use crate::middleware::{AllowedHosts, Csrf, Jwt, cache, compress, idempotency};
 use crate::path::normalize;
 use crate::redirect::{check_external_url, check_local_path};
 use crate::router::{Router, decode};
@@ -267,6 +267,22 @@ pub fn redirect(data: &[u8], resolve: Resolve) {
 /// A link built from a host that was let in leads a browser to a host of the
 /// app.
 pub fn hosts(data: &[u8], resolve: Resolve) {
+    let mut headers = HeaderMap::new();
+    headers.insert(hyper::header::HOST, HeaderValue::from_static(HOST));
+    for prefix in [&b"https://"[..], b""] {
+        let origin = [prefix, data].concat();
+        let Ok(value) = HeaderValue::from_bytes(&origin) else {
+            break;
+        };
+        headers.insert(hyper::header::ORIGIN, value);
+        let lets_in = Csrf::new().lets_in(&Method::POST, &Uri::from_static("/"), &headers);
+        if lets_in && !origin.is_empty() {
+            let origin = std::str::from_utf8(&origin).expect("an origin that is let in is text");
+            if let Some(read) = resolve(origin) {
+                assert_eq!(read, HOST, "a change from another site was let in");
+            }
+        }
+    }
     let guard = AllowedHosts::new([HOST, "*.good.example", "::1"]);
     if !guard.allows(data) {
         return;
@@ -441,6 +457,8 @@ mod tests {
         b"https://good.example\\@evil.example",
         b"GOOD.example.:443",
         b"evil.example#.good.example",
+        b"://good.example",
+        b"http://GOOD.example",
         b"a.good.example@evil.example",
         b"[::01]:80",
         b"::1",

@@ -11,7 +11,8 @@ use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
 use bytes::Bytes;
 use futures_util::stream;
 use goichi::middleware::{
-    AllowedHosts, Cache, Cors, Idempotency, Jwt, RateLimit, RequestId, Timeout, Webhook,
+    AllowedHosts, BasicAuth, BasicUser, Cache, Cors, Csrf, Idempotency, Jwt, KeyAuth, RateLimit,
+    RequestId, Timeout, Webhook,
 };
 use goichi::session::{self, MemoryStore, Sessions};
 use goichi::{
@@ -95,6 +96,16 @@ pub fn app() -> App {
         body_limit: MAX_BODY,
         ..Config::default()
     });
+    app.on_error(|err, reply| reply.json(&json!({ "error": err.client_message(), "own": true })))
+        .not_found(|c: Context| async move { c.text(format!("nothing at {}", c.path())) });
+    app.post("/change", |c: Context| async move { c.text("changed") })
+        .wrap(Csrf::new());
+    app.get("/key", |c: Context| async move { c.text("with a key") })
+        .wrap(KeyAuth::new(["partner"]));
+    app.get("/user", |c: Context| async move {
+        c.text(c.get::<BasicUser>().map_or("", |u| &u.0))
+    })
+    .wrap(BasicAuth::new([("ichi", "pass")]));
     app.get("/", |c: Context| async move { c.text("home") })
         .post("/", |c: Context| async move { c.text("posted") })
         .get("/echo/:name", echo)
