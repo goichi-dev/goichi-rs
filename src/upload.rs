@@ -28,8 +28,11 @@
 //! parts fails with `400`.
 
 use std::convert::Infallible;
+#[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
 use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
@@ -228,6 +231,7 @@ fn has_media_type(content_type: &str, want: &str) -> bool {
         .is_some_and(|t| t.trim().eq_ignore_ascii_case(want))
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) async fn save(file: &FormFile, dir: &Path, rules: &UploadRules) -> Result<String> {
     let limit = if rules.max_size == 0 {
         DEFAULT_MAX
@@ -279,6 +283,7 @@ pub(crate) async fn save(file: &FormFile, dir: &Path, rules: &UploadRules) -> Re
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
@@ -290,11 +295,13 @@ fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
     dst.sync_all()
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct Abandon {
     flag: Arc<AtomicBool>,
     path: Option<PathBuf>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for Abandon {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {

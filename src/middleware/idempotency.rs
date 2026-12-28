@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::header::{CONTENT_TYPE, HOST, HeaderValue, LOCATION, RETRY_AFTER};
@@ -11,6 +11,7 @@ use crate::chain::Failed;
 use crate::context::json_error;
 use crate::forwarded::{Cidr, client_ip};
 use crate::middleware::Claims;
+use crate::rt::Instant;
 use crate::{Body, BoxError, BoxFuture, Context, Middleware, Next, Response, Result};
 
 const MAX_KEY: usize = 255;
@@ -405,12 +406,16 @@ impl Drop for Release {
         let key = std::mem::take(&mut self.key);
         let token = std::mem::take(&mut self.token);
         let timeout = self.timeout;
+        let release = async move {
+            if let Err(err) = super::call_store(timeout, || store.release(key, token)).await {
+                log_store_error(&err.to_string());
+            }
+        };
+        #[cfg(target_family = "wasm")]
+        worker::wasm_bindgen_futures::spawn_local(release);
+        #[cfg(not(target_family = "wasm"))]
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(async move {
-                if let Err(err) = super::call_store(timeout, || store.release(key, token)).await {
-                    log_store_error(&err.to_string());
-                }
-            });
+            rt.spawn(release);
         }
     }
 }
@@ -423,7 +428,7 @@ fn header_bytes(headers: &HeaderMap, name: hyper::header::HeaderName) -> Vec<u8>
 }
 
 fn log_store_error(msg: &str) {
-    eprintln!("goichi: idempotency store: {}", msg.escape_debug());
+    crate::rt::log_line!("goichi: idempotency store: {}", msg.escape_debug());
 }
 
 fn unavailable(log: Option<&str>) -> Response {

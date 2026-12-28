@@ -1,0 +1,6 @@
+# chrono is unmaintained, which is no vulnerability. It comes with Cloudflare's crate
+# `worker`, so only an app with the feature `workers` has it. Look again at this date.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-03-31
+reason = "unmaintained, not vulnerable; required by the crate worker 0.10"

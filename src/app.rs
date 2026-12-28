@@ -1,34 +1,46 @@
+#[cfg(not(target_family = "wasm"))]
 use std::convert::Infallible;
 use std::future::Future;
+#[cfg(not(target_family = "wasm"))]
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use hyper::body::Incoming;
 use hyper::header::{
     ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH,
     CONTENT_LOCATION, CONTENT_RANGE, CONTENT_TYPE, ETAG, HOST, HeaderName, HeaderValue,
     LAST_MODIFIED, STRICT_TRANSPORT_SECURITY, TRAILER, TRANSFER_ENCODING,
 };
+#[cfg(not(target_family = "wasm"))]
 use hyper::service::service_fn;
 use hyper::{Method, Request, StatusCode, Version};
+#[cfg(not(target_family = "wasm"))]
 use hyper_util::rt::{TokioExecutor, TokioIo};
+#[cfg(not(target_family = "wasm"))]
 use hyper_util::server::conn::auto;
+#[cfg(not(target_family = "wasm"))]
 use tokio::net::TcpListener;
+#[cfg(not(target_family = "wasm"))]
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::chain::{BoxHandler, BoxMiddleware, Endpoint, Next, compose};
-use crate::conn::{ActiveBody, ConnState, Guarded, Limits};
+#[cfg(not(target_family = "wasm"))]
+use crate::conn::{ActiveBody, Guarded};
+use crate::conn::{ConnState, Limits};
 use crate::context::{json_error, with_body};
 use crate::docs::Docs;
 use crate::route::{GroupEntry, Route, RouteEntry, RouteInfo};
 use crate::router::{Params, Router};
-use crate::stop::{self, Stop, Stopper, Stopping};
+#[cfg(not(target_family = "wasm"))]
+use crate::stop::{self, Stopping};
+use crate::stop::{Stop, Stopper};
 use crate::tls::TlsInfo;
 use crate::{BoxFuture, Context, Middleware, Response, Result};
 
+#[cfg(not(target_family = "wasm"))]
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+#[cfg(not(target_family = "wasm"))]
 const CUT_WAIT: Duration = Duration::from_secs(1);
 
 const SECURITY_HEADERS: [(&str, &str); 4] = [
@@ -112,6 +124,7 @@ pub struct App {
     max_connections: usize,
     shutdown_timeout: Duration,
     stop: Stop,
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) tester: Option<Arc<Server>>,
 }
 
@@ -160,6 +173,7 @@ macro_rules! registration {
             /// the open socket. Requests that are not WebSocket upgrades get
             /// `426 Upgrade Required`, and pages of another site `403` unless
             /// `Route::ws_origins` lists them. Left out of the API reference.
+            #[cfg(not(target_family = "wasm"))]
             pub fn ws<F, Fut>(&mut self, path: &str, handler: F) -> Route<'_, Self>
             where
                 F: Fn(Context, crate::ws::WebSocket) -> Fut + Send + Sync + 'static,
@@ -194,7 +208,7 @@ macro_rules! registration {
             pub fn mount<S, B>(&mut self, prefix: &str, service: S) -> Route<'_, Self>
             where
                 S: tower_service::Service<
-                        hyper::Request<hyper::body::Incoming>,
+                        hyper::Request<crate::Inbound>,
                         Response = hyper::Response<B>,
                     > + Clone
                     + Send
@@ -295,7 +309,7 @@ macro_rules! registration {
             where
                 S: tonic::server::NamedService
                     + tower_service::Service<
-                        hyper::Request<hyper::body::Incoming>,
+                        hyper::Request<crate::Inbound>,
                         Response = hyper::Response<B>,
                     > + Clone
                     + Send
@@ -431,6 +445,7 @@ impl App {
             #[cfg(feature = "mqtt")]
             mqtt: Vec::new(),
             body_limit: config.body_limit,
+            #[cfg(not(target_family = "wasm"))]
             tester: None,
         }
     }
@@ -513,6 +528,7 @@ impl App {
     /// running have `Config::shutdown_timeout` to finish. This returns once
     /// they have, so what the app closes itself, such as a database pool,
     /// goes after it. It fails with `TimedOut` when some had to be cut.
+    #[cfg(not(target_family = "wasm"))]
     pub async fn listen(self, addr: &str) -> io::Result<()> {
         self.serve(TcpListener::bind(listen_addr(addr)).await?)
             .await
@@ -525,6 +541,7 @@ impl App {
     /// does (`enable_all` or `enable_time` on a hand-built runtime): the
     /// connection timeouts depend on them. Without timers this returns an
     /// error before accepting anything.
+    #[cfg(not(target_family = "wasm"))]
     pub async fn serve(self, listener: TcpListener) -> io::Result<()> {
         self.run(listener, None).await
     }
@@ -537,6 +554,7 @@ impl App {
     /// handshake timeout; a failed or stalled handshake only drops that
     /// connection. Failures are reported on stderr at most once a minute,
     /// with a count, so a scanner cannot flood the log.
+    #[cfg(not(target_family = "wasm"))]
     #[cfg(feature = "tls")]
     pub async fn listen_tls(self, addr: &str, tls: crate::tls::TlsConfig) -> io::Result<()> {
         self.serve_tls(TcpListener::bind(listen_addr(addr)).await?, tls)
@@ -544,6 +562,7 @@ impl App {
     }
 
     /// Serves HTTPS on an already bound listener; see `listen_tls`.
+    #[cfg(not(target_family = "wasm"))]
     #[cfg(feature = "tls")]
     pub async fn serve_tls(
         self,
@@ -580,6 +599,7 @@ impl App {
         app
     }
 
+    #[cfg(not(target_family = "wasm"))]
     #[cfg_attr(not(feature = "mqtt"), allow(unused_mut))]
     async fn run(mut self, listener: TcpListener, tls: Option<Acceptor>) -> io::Result<()> {
         require_timers().await?;
@@ -674,9 +694,11 @@ impl App {
 #[cfg(feature = "tls")]
 type Acceptor = crate::tls::config::Acceptor;
 
+#[cfg(not(target_family = "wasm"))]
 #[cfg(not(feature = "tls"))]
 enum Acceptor {}
 
+#[cfg(not(target_family = "wasm"))]
 fn listen_addr(addr: &str) -> String {
     match addr.strip_prefix(':') {
         Some(port) => format!("0.0.0.0:{port}"),
@@ -684,6 +706,7 @@ fn listen_addr(addr: &str) -> String {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn require_timers() -> io::Result<()> {
     match tokio::spawn(async { tokio::time::sleep(Duration::ZERO).await }).await {
         Ok(()) => Ok(()),
@@ -693,12 +716,14 @@ async fn require_timers() -> io::Result<()> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn is_event_stream(res: &Response) -> bool {
     res.headers()
         .get(CONTENT_TYPE)
         .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"))
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) async fn serve_connection<I>(
     server: Arc<Server>,
     io: I,
@@ -712,7 +737,7 @@ pub(crate) async fn serve_connection<I>(
     let state = ConnState::new(server.limits, stop.clone(), open);
     let conn_state = state.clone();
     let io = Guarded::new(io, state.clone());
-    let service = service_fn(move |mut req: Request<Incoming>| {
+    let service = service_fn(move |mut req: Request<crate::Inbound>| {
         let active = state.begin();
         let get = req.method() == Method::GET;
         req.extensions_mut().insert(RemoteAddr(peer));
@@ -855,7 +880,11 @@ impl Server {
         }
     }
 
-    async fn handle(&self, req: Request<Incoming>, conn: Arc<ConnState>) -> Response {
+    pub(crate) async fn handle(
+        &self,
+        req: Request<crate::Inbound>,
+        conn: Arc<ConnState>,
+    ) -> Response {
         let mut req = req;
         if let Some(uri) = crate::path::normalize(req.uri()) {
             *req.uri_mut() = uri;
@@ -901,7 +930,7 @@ impl Server {
         res
     }
 
-    fn resolve(&self, req: &Request<Incoming>) -> (Endpoint, Params, Option<Arc<RouteInfo>>) {
+    fn resolve(&self, req: &Request<crate::Inbound>) -> (Endpoint, Params, Option<Arc<RouteInfo>>) {
         let Some(found) = self.router.find(req.uri().path()) else {
             return (Endpoint::NotFound, Vec::new(), None);
         };
@@ -947,7 +976,7 @@ impl Server {
 /// Makes `Host` name the host of the request target when that has one, as RFC
 /// 9112 asks, so nothing reads one host while the cache key holds another. A
 /// request with two `Host` headers and no such target is refused.
-fn one_host(req: &mut Request<Incoming>) -> bool {
+fn one_host(req: &mut Request<crate::Inbound>) -> bool {
     let target = req.uri().authority().map(|a| {
         let a = a.as_str();
         HeaderValue::from_str(a.rsplit_once('@').map_or(a, |(_, host)| host))

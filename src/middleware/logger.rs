@@ -1,7 +1,8 @@
 use std::io::IsTerminal;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::middleware::RequestIdValue;
+use crate::rt::Instant;
 use crate::{BoxFuture, Context, Middleware, Next, Response, Result};
 
 /// Logs one line per request to standard error: method, path, status and
@@ -50,8 +51,12 @@ impl Middleware for Logger {
                 status.to_string()
             };
             match id {
-                Some(id) => eprintln!("[goichi] {method:<6} {path:<30} {status}  {took}  {id}"),
-                None => eprintln!("[goichi] {method:<6} {path:<30} {status}  {took}"),
+                Some(id) => {
+                    crate::rt::log_line!(info: "[goichi] {method:<6} {path:<30} {status}  {took}  {id}")
+                }
+                None => {
+                    crate::rt::log_line!(info: "[goichi] {method:<6} {path:<30} {status}  {took}")
+                }
             }
             Ok(res)
         })

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::header::{
@@ -12,6 +12,7 @@ use hyper::{Method, StatusCode};
 use sha2::{Digest, Sha256};
 
 use crate::middleware::{Claims, kept};
+use crate::rt::Instant;
 use crate::session::Session;
 use crate::{Body, BoxError, BoxFuture, Context, Middleware, Next, Response, Result};
 
@@ -578,7 +579,7 @@ impl Remote {
         let n = self.nanos(now);
         let until = n.saturating_add(STORE_REST.as_nanos() as u64);
         if self.rest_until.swap(until, Ordering::Relaxed) <= n {
-            eprintln!("goichi: cache store: {}", err.escape_debug());
+            crate::rt::log_line!("goichi: cache store: {}", err.escape_debug());
         }
     }
 

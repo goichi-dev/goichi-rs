@@ -1,0 +1,7 @@
+name = "goichi-rs-test"
+main = "build/index.js"
+compatibility_date = "2026-09-01"
+send_metrics = false
+
+[vars]
+SECRET = "kept-from-clients"

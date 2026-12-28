@@ -95,6 +95,9 @@ already trusts. goichi-rs adds the layer on top.
 - API reference generated from the routes: an OpenAPI 3 document at
   `/docs/openapi.json` and a page at `/docs` (Scalar, or Swagger UI).
 
+- Cloudflare Workers (feature `workers`): the same routes and middleware as a
+  Worker, compiled to WebAssembly. See [docs/workers.md](docs/workers.md).
+
 ## Performance
 
 [goichi-bench](https://github.com/goichi-dev/goichi-bench#go-and-rust-goichi-goichi-rs-and-axum)

@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -8,6 +8,7 @@ use hyper::{HeaderMap, StatusCode};
 use sha2::Sha256;
 
 use crate::context::json_error;
+use crate::rt::{SystemTime, UNIX_EPOCH};
 use crate::{BoxFuture, Context, Middleware, Next, Response, Result};
 
 const DEFAULT_TOLERANCE: Duration = Duration::from_secs(5 * 60);

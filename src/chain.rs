@@ -137,7 +137,7 @@ where
         Ok(Ok(res)) => res,
         Ok(Err(err)) => error_response(&err),
         Err(_) => {
-            eprintln!("goichi: handler panicked");
+            crate::rt::log_line!("goichi: handler panicked");
             let mut res = json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error");
             res.extensions_mut().insert(Failed);
             res
@@ -147,7 +147,7 @@ where
 
 pub(crate) fn error_response(err: &Error) -> Response {
     if !err.status().is_client_error() {
-        eprintln!("goichi: handler error: {}", err.to_string().escape_debug());
+        crate::rt::log_line!("goichi: handler error: {}", err.to_string().escape_debug());
     }
     let mut res = json_error(err.status(), &err.client_message());
     res.extensions_mut().insert(Failed);

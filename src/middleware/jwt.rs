@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -11,6 +10,7 @@ use serde_json::{Map, Value};
 use sha2::{Sha256, Sha384, Sha512};
 
 use crate::context::json_error;
+use crate::rt::{SystemTime, UNIX_EPOCH};
 use crate::{BoxFuture, Context, Error, Middleware, Next, Response, Result};
 
 const MIN_SECRET: usize = 32;
