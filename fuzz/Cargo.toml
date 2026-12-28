@@ -8,7 +8,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-goichi = { path = ".." }
+goichi = { path = "..", features = ["jwt-keys"] }
 libfuzzer-sys = "0.4"
 url = "2.5.9"
 
@@ -80,6 +80,13 @@ bench = false
 [[bin]]
 name = "auth"
 path = "fuzz_targets/auth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token"
+path = "fuzz_targets/token.rs"
 test = false
 doc = false
 bench = false

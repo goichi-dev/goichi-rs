@@ -1,5 +1,6 @@
 //! The server that the requests of `out` and the work of the Worker reach. It keeps what came.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,6 +11,19 @@ pub type Seen = Arc<Mutex<Vec<String>>>;
 
 pub fn upstream(seen: Seen) -> App {
     let mut app = App::new();
+    let v: Value = serde_json::from_str(include_str!("../../tests/jwt/vectors.json")).unwrap();
+    let keys: Vec<Value> = v["jwks"].as_object().unwrap().values().cloned().collect();
+    let fetched = Arc::new(AtomicUsize::new(0));
+    let count = fetched.clone();
+    app.get("/jwks.json", move |c: Context| {
+        fetched.fetch_add(1, Ordering::Relaxed);
+        let set = json!({ "keys": keys });
+        async move { c.json(&set) }
+    });
+    app.get("/jwks-fetched", move |c: Context| {
+        let n = count.load(Ordering::Relaxed);
+        async move { c.json(&n) }
+    });
     app.any("/echo", |mut c: Context| async move {
         let headers: Vec<Value> = [
             "accept",

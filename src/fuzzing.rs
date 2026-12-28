@@ -339,6 +339,62 @@ pub fn auth(data: &[u8]) {
     );
 }
 
+/// Nobody without the private key makes a token that a public key accepts, and a key that does not
+/// parse is an error, whatever it holds.
+#[cfg(feature = "jwt-keys")]
+pub fn token(data: &[u8]) {
+    use std::sync::OnceLock;
+
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use futures_util::FutureExt;
+
+    use crate::middleware::PublicKey;
+
+    static KNOWN: OnceLock<(Jwt, Vec<String>)> = OnceLock::new();
+    let (jwt, good) = KNOWN.get_or_init(|| {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/jwt/vectors.json")).expect("the vectors");
+        let keys = v["jwks"].as_object().expect("the keys").iter();
+        let keys = keys.map(|(kid, jwk)| {
+            let key = PublicKey::from_jwk(&jwk.to_string()).expect("a key");
+            (kid.clone(), key)
+        });
+        let tokens = v["tokens"].as_object().expect("the tokens").values();
+        let tokens = tokens.map(|t| t.as_str().expect("a token").to_owned());
+        (Jwt::public_keys(keys), tokens.collect())
+    });
+    let accepts = |token: &str| {
+        let check = jwt.check(token).now_or_never();
+        check.expect("a check with keys at hand waits").is_ok()
+    };
+    if let Ok(text) = std::str::from_utf8(data) {
+        assert!(
+            !accepts(text) || good.iter().any(|t| t == text),
+            "a forged token got in"
+        );
+        let _ = PublicKey::from_jwk(text);
+        let _ = PublicKey::from_pem(text);
+    }
+    let sent = URL_SAFE_NO_PAD.encode(data);
+    for token in good {
+        let parts: Vec<&str> = token.split('.').collect();
+        for at in 0..3 {
+            let mut parts = parts.clone();
+            let own = parts[at] == sent;
+            parts[at] = &sent;
+            assert!(
+                own || !accepts(&parts.join(".")),
+                "another part of a token got in"
+            );
+        }
+    }
+    let der = STANDARD.encode(data);
+    for label in ["PUBLIC KEY", "RSA PUBLIC KEY", "CERTIFICATE"] {
+        let pem = format!("-----BEGIN {label}-----\n{der}\n-----END {label}-----\n");
+        let _ = PublicKey::from_pem(&pem);
+    }
+}
+
 /// Request headers never break a reader, and a client that is not a trusted
 /// proxy cannot choose its address.
 pub fn headers(data: &[u8]) {
@@ -515,6 +571,9 @@ mod tests {
         b"open:",
         b"x:goichi-basicauth-no-such-user",
         b"Basic dXNlcjpwYTpzcw==",
+        br#"{"alg":"ES256","kid":"RS256"}"#,
+        br#"{"kty":"EC","crv":"P-256","x":"AA","y":"AA","alg":"ES256"}"#,
+        b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11",
         b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0",
     ];
 
@@ -603,6 +662,12 @@ mod tests {
     #[test]
     fn only_the_right_secret_gets_in() {
         run(auth);
+    }
+
+    #[cfg(feature = "jwt-keys")]
+    #[test]
+    fn no_token_is_forged() {
+        run(token);
     }
 
     #[test]

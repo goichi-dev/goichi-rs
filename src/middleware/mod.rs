@@ -34,6 +34,8 @@ pub use csrf::Csrf;
 pub use etag::ETag;
 pub use favicon::Favicon;
 pub use idempotency::{Idempotency, IdempotencyStore, Reserved};
+#[cfg(feature = "jwt-keys")]
+pub use jwt::PublicKey;
 pub use jwt::{Algorithm, Claims, Jwt};
 pub use key_auth::KeyAuth;
 pub use logger::{LogRecord, Logger};

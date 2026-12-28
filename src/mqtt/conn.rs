@@ -216,9 +216,10 @@ async fn handshake(io: Box<dyn Io>, shared: &Shared) -> Option<(Network, Packet)
         )
     };
     if let Some(jwt) = &shared.jwt {
-        let ok = login
-            .as_ref()
-            .is_some_and(|login| jwt.verify(&login.password).is_ok());
+        let ok = match login {
+            Some(login) => jwt.check(&login.password).await.is_ok(),
+            None => false,
+        };
         if !ok {
             let _ = network
                 .write([refuse(ConnectReturnCode::BadUserNamePassword)])

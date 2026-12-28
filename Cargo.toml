@@ -49,6 +49,7 @@ tower-service = "0.3.3"
 multer = "3.1.0"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["alloc", "aws-lc-sys", "prebuilt-nasm"], optional = true }
 flate2 = "1.1.11"
 hyper-util = { version = "0.1.21", features = ["tokio", "server", "server-auto", "http1", "http2"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
@@ -81,6 +82,7 @@ url = "2.5.9"
 [features]
 d1 = ["workers", "worker/d1"]
 workers = ["dep:worker", "dep:web-time", "getrandom/wasm_js"]
+jwt-keys = ["dep:aws-lc-rs"]
 mqtt = ["dep:rumqttd", "tokio/sync"]
 proxy = ["hyper-util/client-legacy", "hyper/client", "tokio/time", "tokio/io-util"]
 mcp = ["dep:rmcp"]
@@ -92,6 +94,10 @@ proxy-tls = ["proxy", "tls", "dep:hyper-rustls"]
 httpclient = ["hyper-util/client-legacy", "hyper/client", "tokio/time"]
 httpclient-tls = ["httpclient", "tls", "dep:hyper-rustls"]
 autotls = ["tls", "dep:instant-acme", "dep:rcgen", "dep:hyper-rustls", "hyper-util/client-legacy", "hyper/client", "tokio/time", "tokio/fs"]
+
+[[test]]
+name = "jwt_keys"
+required-features = ["jwt-keys", "httpclient"]
 
 [[test]]
 name = "tls"
