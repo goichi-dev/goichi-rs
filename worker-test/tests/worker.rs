@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use worker_test::{BIG, MAX_BODY, SECRET};
+use worker_test::{BIG, MAX_BODY, SECRET, Seen};
 
 const LOG: &str = "build/wrangler.log";
 const JSON: &str = "Content-Type: application/json";
@@ -63,6 +63,8 @@ impl Reply {
 struct Servers {
     native: SocketAddr,
     worker: SocketAddr,
+    upstream: SocketAddr,
+    seen: Seen,
 }
 
 /// Writes the request by hand: a client library would tidy the path.
@@ -495,6 +497,269 @@ fn queries_d1(s: &Servers) {
     );
 }
 
+fn escape(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => char::from(b).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn calls_other_servers(s: &Servers) {
+    let up = format!("http://{}", s.upstream);
+    let port = s.upstream.port();
+    let other = format!("http://localhost:{port}");
+    let to = |code: u16, to: &str| format!("{up}/to?code={code}&to={}", escape(to));
+    let gets: &[(String, &str)] = &[
+        (format!("{up}/echo?a=1%262&b"), ""),
+        (format!("{up}/echo"), "&headers=X-In=1|Accept=text/plain"),
+        (format!("{up}/echo"), "&headers=User-Agent=mine"),
+        (format!("{up}/echo"), "&headers=Host=evil.test"),
+        (format!("{up}/echo"), "&headers=Content-Length=9"),
+        (format!("{up}/echo"), "&headers=X-In=a%0D%0AX-B:c"),
+        (format!("{up}/echo"), "&method=POST"),
+        (format!("{up}/echo"), "&method=CONNECT"),
+        (format!("{up}/size/1000"), "&method=HEAD"),
+        (format!("{up}/size/1000"), ""),
+        (format!("{up}/size/1001"), ""),
+        (format!("{up}/size/3000000"), ""),
+        (format!("{up}/status/204"), ""),
+        (format!("{up}/status/304"), ""),
+        (format!("{up}/status/404"), ""),
+        (format!("{up}/status/503"), ""),
+        (format!("{up}/cookies"), ""),
+        (format!("{up}/slow"), ""),
+        (to(302, "/echo"), ""),
+        (to(302, "/echo"), "&headers=Authorization=t|Cookie=a%3D1"),
+        (
+            to(302, &format!("{other}/echo")),
+            "&headers=Authorization=t|Cookie=a%3D1|Accept=b",
+        ),
+        (to(303, "/echo"), "&method=POST"),
+        (to(307, "/echo"), "&method=POST"),
+        (to(302, &to(302, "/echo")), ""),
+        (to(302, &to(302, &to(302, "/echo"))), ""),
+        (to(302, "file:///etc/passwd"), ""),
+        (to(302, "http://169.254.169.254/"), ""),
+        (to(302, "http://user:pw@127.0.0.1/"), ""),
+        ("file:///etc/passwd".into(), ""),
+        ("/echo".into(), ""),
+        ("http://user:pw@127.0.0.1/".into(), ""),
+        ("http://127.0.0.1:1/".into(), ""),
+        (format!("{up}/echo"), "&who=public"),
+        (format!("{other}/echo"), "&who=public"),
+        (format!("http://[::1]:{port}/echo"), "&who=public"),
+        (
+            format!("http://[::ffff:127.0.0.1]:{port}/echo"),
+            "&who=public",
+        ),
+        (
+            "http://169.254.169.254/latest/meta-data/".into(),
+            "&who=public",
+        ),
+        ("http://10.0.0.1/".into(), "&who=public"),
+        (format!("{up}/echo"), "&who=one-host"),
+        (format!("{other}/echo"), "&who=one-host"),
+        (format!("http://LOCALHOST.:{port}/size/3"), "&who=one-host"),
+        ("http://example.com/".into(), "&who=one-host"),
+    ];
+    for (url, more) in gets {
+        same(
+            s,
+            "GET",
+            &format!("/out?to={}{more}", escape(url)),
+            b"",
+            &[],
+        );
+    }
+    for (url, method) in [
+        (format!("{up}/echo"), "POST"),
+        (format!("{up}/echo"), "PUT"),
+        (format!("{up}/echo"), "DELETE"),
+        (format!("{up}/echo"), "GET"),
+        (to(303, "/echo"), "POST"),
+        (to(307, "/echo"), "POST"),
+        (to(307, &format!("{other}/echo")), "POST"),
+    ] {
+        let target = format!("/out?method={method}&to={}", escape(&url));
+        same(s, "POST", &target, "a=1&b=ไทย".as_bytes(), &[]);
+    }
+    let ok = get(
+        s.worker,
+        &format!("/out?to={}", escape(&format!("{up}/echo"))),
+        &[],
+    );
+    check!(ok.text().contains(r#""status":200"#), "/out: {}", ok.text());
+    for host in ["0x7f.1", "2130706433", "127.1", "0177.0.0.1", "a.localhost"] {
+        let url = escape(&format!("http://{host}:{port}/echo"));
+        let r = get(s.worker, &format!("/out?who=public&to={url}"), &[]);
+        check!(
+            r.text() == r#"{"error":"Forbidden"}"#,
+            "http://{host}/ is asked: {}",
+            r.text()
+        );
+    }
+}
+
+fn noted(s: &Servers, text: &str) -> bool {
+    s.seen.lock().unwrap().iter().any(|n| n == text)
+}
+
+fn soon(what: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        if what() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+fn works_after_the_answer(s: &Servers) {
+    let r = get(s.worker, "/worker/later?text=one", &[]);
+    check!(
+        r.text() == "answered" && !noted(s, "one"),
+        "the answer waits for the work: {}",
+        r.text()
+    );
+    check!(soon(|| noted(s, "one")), "the work after an answer is lost");
+    std::thread::scope(|t| {
+        for i in 0..20 {
+            t.spawn(move || get(s.worker, &format!("/worker/later?text=many-{i}"), &[]));
+        }
+    });
+    let all = || (0..20).all(|i| noted(s, &format!("many-{i}")));
+    check!(soon(all), "some work after 20 answers is lost");
+}
+
+fn runs_on_a_schedule(s: &Servers) {
+    let target = "/cdn-cgi/handler/scheduled?cron=*/15+*+*+*+*";
+    let host = format!("Host: {}", s.worker);
+    let r = get(s.worker, target, &[&host]);
+    check!(r.code == 200, "a scheduled run: {} {}", r.code, r.text());
+    check!(
+        soon(|| noted(s, "cron-__15________")),
+        "the schedule did not run"
+    );
+}
+
+fn limits_with_a_binding(s: &Servers) {
+    let all: Vec<_> = (0..5)
+        .map(|_| get(s.worker, "/worker/limited", &[]))
+        .collect();
+    let codes: Vec<_> = all.iter().map(|r| r.code).collect();
+    check!(
+        codes == [200, 200, 200, 429, 429],
+        "/worker/limited: {codes:?}"
+    );
+    let local = (0..4).map(|_| get(s.native, "/limited", &[])).next_back();
+    let local = local.unwrap_or_default();
+    check!(
+        all[4].body == local.body && all[4].headers["retry-after"] == ["60"],
+        "over the limit: {} {:?}",
+        all[4].text(),
+        all[4].headers
+    );
+    for user in ["ann", "ben", &"x".repeat(5000)] {
+        let target = format!("/worker/limited/by?user={user}");
+        let all: Vec<_> = (0..4).map(|_| get(s.worker, &target, &[])).collect();
+        let codes: Vec<_> = all.iter().map(|r| r.code).collect();
+        check!(
+            codes == [200, 200, 200, 429],
+            "/worker/limited/by: {codes:?}"
+        );
+        check!(
+            all[3]
+                .headers
+                .get("retry-after")
+                .is_some_and(|v| v == &["10"]),
+            "a wait of 9.5 s: {:?}",
+            all[3].headers
+        );
+    }
+    let nobody = get(s.worker, "/worker/limited/by", &[]);
+    check!(
+        nobody.code == 429,
+        "no key is not the address: {}",
+        nobody.code
+    );
+    let none = get(s.worker, "/worker/limited/none", &[]);
+    check!(
+        none.code == 500 && no_secret(&none) && !none.text().contains("NO_SUCH"),
+        "a missing binding: {} {}",
+        none.code,
+        none.text()
+    );
+}
+
+fn serves_assets(s: &Servers) {
+    const PAGE: &[u8] = b"<!doctype html><title>the app</title>\n";
+    let file = get(s.worker, "/worker/files/a.txt", &[]);
+    check!(
+        file.code == 200 && file.body == b"file a\n" && file.whole,
+        "a file: {} {}",
+        file.code,
+        file.text()
+    );
+    let kind = file.headers.get("content-type").map(|v| v[0].as_str());
+    check!(
+        kind.is_some_and(|k| k.starts_with("text/plain")),
+        "its type: {kind:?}"
+    );
+    check!(
+        file.headers.contains_key("x-content-type-options"),
+        "it has no security headers"
+    );
+    let tag = file.headers.get("etag").map_or("", |v| v[0].as_str());
+    let same = get(
+        s.worker,
+        "/worker/files/a.txt",
+        &[&format!("If-None-Match: {tag}")],
+    );
+    check!(
+        same.code == 304 && same.body.is_empty(),
+        "the same file: {}",
+        same.code
+    );
+    let head = send(s.worker, "HEAD", "/worker/files/a.txt", b"", &[]);
+    check!(
+        head.code == 200 && head.whole,
+        "HEAD of a file: {}",
+        head.code
+    );
+    for target in ["/app", "/app/orders/1?x=1", "/worker/files/none"] {
+        let page = get(s.worker, target, &[]);
+        check!(
+            page.code == 200 && page.body == PAGE,
+            "{target}: {} {}",
+            page.code,
+            page.text()
+        );
+    }
+    for (method, target) in [("POST", "/app"), ("DELETE", "/worker/files/a.txt")] {
+        let r = send(s.worker, method, target, b"", &[]);
+        check!(r.code == 404, "{method} {target}: {} {}", r.code, r.text());
+    }
+    let none = get(s.worker, "/worker/files-of-nothing", &[]);
+    check!(
+        none.code == 500 && no_secret(&none),
+        "no assets: {} {}",
+        none.code,
+        none.text()
+    );
+}
+
+fn hashes_passwords(s: &Servers) {
+    let r = get(s.worker, "/worker/password", &[]);
+    let want = concat!(
+        "[true,false,false,false,false,true,true,",
+        r#""55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"]"#
+    );
+    check!(r.text() == want, "pbkdf2: {} {}", r.code, r.text());
+}
+
 fn logs_what_went_wrong() {
     let log = std::fs::read_to_string(LOG).unwrap_or_default();
     check!(
@@ -525,11 +790,12 @@ fn build() {
     assert!(ok.success(), "worker-build failed");
 }
 
-fn wrangler(port: u16) -> Child {
+fn wrangler(port: u16, upstream: SocketAddr) -> Child {
     let log = std::fs::File::create(LOG).unwrap();
     Command::new("node")
         .args(["node_modules/wrangler/bin/wrangler.js", "dev", "--local"])
         .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
+        .args(["--var", &format!("UPSTREAM:http://{upstream}")])
         .args([
             "--inspector-port",
             "0",
@@ -571,16 +837,27 @@ fn main() {
         .unwrap();
     let native = listener.local_addr().unwrap();
     rt.spawn(worker_test::app().serve(listener));
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let seen = Seen::default();
+    rt.spawn(worker_test::upstream(seen.clone()).serve(listener));
     let worker = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap();
-    let mut child = wrangler(worker.port());
+    let mut child = wrangler(worker.port(), upstream);
     let end = Instant::now() + Duration::from_secs(90);
     while !answers(worker) && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(200));
     }
-    let servers = Servers { native, worker };
+    let servers = Servers {
+        native,
+        worker,
+        upstream,
+        seen,
+    };
     if answers(worker) {
         answers_as_a_server(&servers);
         believes_the_runtime_only(&servers);
@@ -589,6 +866,12 @@ fn main() {
         streams(&servers);
         limits_a_body_of_unknown_length(&servers);
         queries_d1(&servers);
+        calls_other_servers(&servers);
+        works_after_the_answer(&servers);
+        runs_on_a_schedule(&servers);
+        limits_with_a_binding(&servers);
+        serves_assets(&servers);
+        hashes_passwords(&servers);
         survives_a_panic(&servers);
         logs_what_went_wrong();
     } else {

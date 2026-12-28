@@ -25,7 +25,15 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - **Queries to Cloudflare D1** with the new feature `d1`: `goichi::d1::Db` binds values, reads rows into your own types,
   writes a struct with `insert`, `insert_all` and `update`, and runs a `batch` that is written whole or not at all.
   What D1 changes without a word, such as an integer above 2^53, is an error. See `docs/workers.md`.
+- **More for an app in a Worker:** `Context::env` and `Context::wait_until`, the middleware `workers::RateLimiter` on
+  Cloudflare's rate limiting, `workers::assets` for static files and single page apps, `workers::pbkdf2` for passwords, and
+  `httpclient` sends its requests with `fetch`. `docs/workers.md` also shows work on a schedule.
 - `Inbound` names the type of a request body, for the `tower` services behind `App::mount`.
+
+### Fixed
+
+- `httpclient` sends `Content-Length: 0` with a `POST`, `PUT` or `PATCH` that has no body. Some servers answered `411`
+  without it.
 
 ## [0.0.18] - 2026-12-27
 

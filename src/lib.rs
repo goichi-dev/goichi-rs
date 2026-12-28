@@ -35,14 +35,14 @@ compile_error!(
         feature = "autotls",
         feature = "proxy",
         feature = "mqtt",
-        feature = "httpclient",
+        feature = "httpclient-tls",
         feature = "grpc",
         feature = "connect",
         feature = "mcp"
     )
 ))]
 compile_error!(
-    "a Cloudflare Worker cannot use the features tls, autotls, proxy, proxy-tls, mqtt, httpclient, httpclient-tls, grpc, connect and mcp"
+    "a Cloudflare Worker cannot use the features tls, autotls, proxy, proxy-tls, mqtt, httpclient-tls, grpc, connect and mcp"
 );
 
 mod app;

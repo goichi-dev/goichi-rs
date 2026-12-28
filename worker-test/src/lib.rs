@@ -2,10 +2,16 @@
 
 #[cfg(target_family = "wasm")]
 mod d1;
+mod out;
+#[cfg(not(target_family = "wasm"))]
+mod upstream;
 #[cfg(target_family = "wasm")]
 mod worker_app;
 
 use std::time::Duration;
+
+#[cfg(not(target_family = "wasm"))]
+pub use upstream::{Seen, upstream};
 
 use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
 use bytes::Bytes;
@@ -212,6 +218,7 @@ pub fn app() -> App {
     .wrap(Idempotency::new());
     app.get("/id", |c: Context| async move { c.text("ok") })
         .wrap(RequestId::new());
+    app.get("/out", out::out).post("/out", out::out);
     app.get("/refused", |c: Context| async move { c.text("never") })
         .wrap(|_: Context, _: Next| async { Err(Error::forbidden()) });
     app

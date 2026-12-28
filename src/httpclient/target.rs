@@ -1,6 +1,6 @@
 use hyper::Uri;
 
-use super::dial::canonical_host;
+use super::rules::canonical_host;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Target {

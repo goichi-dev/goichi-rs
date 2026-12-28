@@ -1,6 +1,7 @@
 //! Calls to other HTTP servers, safe to point at a URL a user supplied.
 //! Enabled by the `httpclient` feature; `https://` URLs need
-//! `httpclient-tls`.
+//! `httpclient-tls`, except in a Cloudflare Worker, where the runtime sends
+//! the requests and `docs/workers.md` says what differs.
 //!
 //! ```no_run
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,28 +24,28 @@
 //! differently the next time gains nothing. Every request is also limited in
 //! time, in the size of its answer and in redirects.
 
+#[cfg(not(target_family = "wasm"))]
 mod dial;
+mod rules;
 mod target;
+#[cfg_attr(target_family = "wasm", path = "transport_worker.rs")]
+mod transport;
 
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode};
-use hyper_util::client::legacy::Client as HyperClient;
-use hyper_util::rt::TokioExecutor;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use dial::{Dialer, Forbidden};
+use rules::Rules;
 use target::Target;
+use transport::Transport;
 
-const HEADER_LIMIT: usize = 16 << 10;
 const REFUSED_HEADERS: &[&str] = &[
     "host",
     "content-length",
@@ -57,11 +58,6 @@ const REFUSED_HEADERS: &[&str] = &[
     "proxy-connection",
     "expect",
 ];
-
-#[cfg(feature = "httpclient-tls")]
-type Connector = hyper_rustls::HttpsConnector<Dialer>;
-#[cfg(not(feature = "httpclient-tls"))]
-type Connector = Dialer;
 
 /// Settings for `Client::new`. The default value is ready to use.
 #[derive(Clone, Debug, Default)]
@@ -276,13 +272,11 @@ pub struct Client {
 }
 
 struct Inner {
-    hyper: HyperClient<Connector, Full<Bytes>>,
     timeout: Duration,
     max_response_size: usize,
     max_redirects: usize,
-    max_conns_per_host: usize,
     user_agent: HeaderValue,
-    hosts: Mutex<HashMap<(bool, String, u16), Arc<Semaphore>>>,
+    transport: Transport,
 }
 
 impl Client {
@@ -290,9 +284,7 @@ impl Client {
     /// `allow_hosts` entry or a `user_agent` with a control character.
     pub fn new(config: Config) -> Self {
         let timeout = or(config.timeout, Duration::ZERO, Duration::from_secs(30));
-        let idle = or(config.idle_timeout, Duration::ZERO, Duration::from_secs(10));
         let max_response_size = or(config.max_response_size, 0, 10 << 20);
-        let max_conns_per_host = or(config.max_conns_per_host, 0, 512);
         let user_agent = if config.user_agent.is_empty() {
             "goichi"
         } else {
@@ -302,42 +294,17 @@ impl Client {
             .then(|| HeaderValue::from_str(user_agent).ok())
             .flatten()
             .expect("httpclient: user_agent holds a control character");
-        let dialer = Dialer::new(
-            dial::hosts(&config.allow_hosts),
-            dial::networks(&config.allow_networks),
+        let rules = Rules::new(
+            rules::hosts(&config.allow_hosts),
+            rules::networks(&config.allow_networks),
         );
-        #[cfg(feature = "httpclient-tls")]
-        let connector = {
-            let mut tls = config.tls.clone().unwrap_or_else(default_tls);
-            tls.alpn_protocols.clear();
-            let builder = hyper_rustls::HttpsConnectorBuilder::new()
-                .with_tls_config(tls)
-                .https_or_http();
-            if config.http2 {
-                builder.enable_all_versions().wrap_connector(dialer.clone())
-            } else {
-                builder.enable_http1().wrap_connector(dialer.clone())
-            }
-        };
-        #[cfg(not(feature = "httpclient-tls"))]
-        let connector = dialer.clone();
-        let mut builder = HyperClient::builder(TokioExecutor::new());
-        builder
-            .pool_idle_timeout(idle)
-            .pool_timer(hyper_util::rt::TokioTimer::new())
-            .pool_max_idle_per_host(max_conns_per_host)
-            .http1_max_buf_size(HEADER_LIMIT.max(8192))
-            .http2_max_header_list_size(HEADER_LIMIT as u32)
-            .set_host(true);
         Self {
             inner: Arc::new(Inner {
-                hyper: builder.build(connector),
                 timeout,
                 max_response_size,
                 max_redirects: config.max_redirects,
-                max_conns_per_host,
                 user_agent,
-                hosts: Mutex::new(HashMap::new()),
+                transport: Transport::new(config, rules),
             }),
         }
     }
@@ -364,7 +331,7 @@ impl Client {
     pub async fn send(&self, req: Request) -> Result<Response, Error> {
         let mut hop = prepare(req)?;
         let limit = self.inner.timeout;
-        match tokio::time::timeout(limit, self.follow(&mut hop)).await {
+        match crate::rt::timeout(limit, self.follow(&mut hop)).await {
             Ok(result) => result.map_err(|e| e.on(&hop.method, &hop.target)),
             Err(_) => Err(Error::new(ErrorKind::Timeout, "the request timed out")
                 .on(&hop.method, &hop.target)),
@@ -392,14 +359,6 @@ impl Client {
     }
 
     async fn send_hop(&self, hop: &Hop) -> Result<Response, Error> {
-        #[cfg(not(feature = "httpclient-tls"))]
-        if hop.target.https {
-            return Err(Error::new(
-                ErrorKind::Invalid,
-                "https URLs need the httpclient-tls feature",
-            ));
-        }
-        let _permit = self.permit(hop.target.origin()).await;
         let mut req = hyper::Request::builder()
             .method(hop.method.clone())
             .uri(hop.target.uri())
@@ -410,7 +369,7 @@ impl Client {
             req.headers_mut()
                 .insert(header::USER_AGENT, self.inner.user_agent.clone());
         }
-        let res = self.inner.hyper.request(req).await.map_err(connect_error)?;
+        let (res, _held) = self.inner.transport.send(&hop.target, req).await?;
         let (parts, body) = res.into_parts();
         let limit = self.inner.max_response_size;
         let too_large = || {
@@ -446,89 +405,10 @@ impl Client {
             headers: parts.headers,
         })
     }
-
-    async fn permit(&self, origin: (bool, String, u16)) -> HostPermit {
-        let semaphore = {
-            let mut hosts = self.inner.hosts.lock().unwrap_or_else(|e| e.into_inner());
-            hosts
-                .entry(origin.clone())
-                .or_insert_with(|| Arc::new(Semaphore::new(self.inner.max_conns_per_host)))
-                .clone()
-        };
-        let permit = semaphore
-            .acquire_owned()
-            .await
-            .expect("httpclient: semaphore closed");
-        HostPermit {
-            client: self.inner.clone(),
-            origin,
-            permit: Some(permit),
-        }
-    }
-}
-
-struct HostPermit {
-    client: Arc<Inner>,
-    origin: (bool, String, u16),
-    permit: Option<OwnedSemaphorePermit>,
-}
-
-impl Drop for HostPermit {
-    fn drop(&mut self) {
-        drop(self.permit.take());
-        let mut hosts = self.client.hosts.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = hosts.get(&self.origin)
-            && Arc::strong_count(s) == 1
-            && s.available_permits() == self.client.max_conns_per_host
-        {
-            hosts.remove(&self.origin);
-        }
-    }
 }
 
 fn or<T: PartialEq>(value: T, zero: T, default: T) -> T {
     if value == zero { default } else { value }
-}
-
-#[cfg(feature = "httpclient-tls")]
-fn default_tls() -> rustls::ClientConfig {
-    let builder = rustls::ClientConfig::builder_with_provider(crate::tls::config::provider())
-        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-        .expect("httpclient: tls versions");
-    use hyper_rustls::ConfigBuilderExt;
-    match builder.clone().with_native_roots() {
-        Ok(b) => b.with_no_client_auth(),
-        Err(e) => {
-            eprintln!(
-                "goichi: httpclient found no system root certificates ({e}); https requests will fail"
-            );
-            builder
-                .with_root_certificates(rustls::RootCertStore::empty())
-                .with_no_client_auth()
-        }
-    }
-}
-
-fn connect_error(err: hyper_util::client::legacy::Error) -> Error {
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&err);
-    while let Some(e) = source {
-        if let Some(f) = e.downcast_ref::<Forbidden>() {
-            return Error::new(ErrorKind::Forbidden, f.to_string());
-        }
-        if let Some(inner) = e
-            .downcast_ref::<std::io::Error>()
-            .and_then(|io| io.get_ref())
-            && let Some(f) = inner.downcast_ref::<Forbidden>()
-        {
-            return Error::new(ErrorKind::Forbidden, f.to_string());
-        }
-        source = e.source();
-    }
-    let message = match std::error::Error::source(&err) {
-        Some(cause) if err.is_connect() => format!("could not connect: {cause}"),
-        _ => "the connection broke".to_owned(),
-    };
-    Error::new(ErrorKind::Connection, message)
 }
 
 struct Hop {
@@ -631,6 +511,11 @@ impl Hop {
         }
         Ok(next)
     }
+}
+
+/// Whether a request without a body says so with `Content-Length: 0`, which some servers insist on.
+fn takes_body(method: &Method) -> bool {
+    [Method::POST, Method::PUT, Method::PATCH].contains(method)
 }
 
 fn is_redirect(status: StatusCode) -> bool {

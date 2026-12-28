@@ -21,6 +21,10 @@ pub(crate) type OnError = Arc<dyn Fn(&Error) -> Result<Response> + Send + Sync>;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Failed;
 
+/// Marks a `200` that answers an unknown path on purpose, such as the page of a single page app.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Found;
+
 /// The error a response of goichi's own was made from, for `App::on_error`.
 #[derive(Clone, Debug)]
 pub(crate) struct Refusal(pub(crate) Arc<Error>);
@@ -138,7 +142,7 @@ impl Next {
 
 async fn with_status(handler: BoxHandler, c: Context, status: StatusCode) -> Response {
     let mut res = settle(move || handler(c)).await;
-    if res.status() == StatusCode::OK {
+    if res.status() == StatusCode::OK && res.extensions().get::<Found>().is_none() {
         *res.status_mut() = status;
     }
     res

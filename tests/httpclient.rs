@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use goichi::httpclient::{Client, Config, ErrorKind, Request};
-use goichi::{App, Context, StatusCode};
+use goichi::{App, Context, Method, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -55,6 +55,9 @@ async fn upstream() -> SocketAddr {
     app.get("/method", |c: Context| async move {
         let ct = c.header("content-type").unwrap_or_default().to_owned();
         c.text(format!("{} ct={ct}", c.method()))
+    });
+    app.any("/length", |c: Context| async move {
+        c.text(c.header("content-length").unwrap_or("none"))
     });
     app.get("/loop", |c: Context| async move {
         let mut res = c.status(StatusCode::FOUND).text("")?;
@@ -274,4 +277,21 @@ async fn https_needs_the_feature() {
         .await
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Invalid);
+}
+
+#[tokio::test]
+async fn an_empty_post_says_so() {
+    let addr = upstream().await;
+    let client = Client::new(local());
+    for (method, want) in [
+        (Method::POST, "0"),
+        (Method::PUT, "0"),
+        (Method::PATCH, "0"),
+        (Method::GET, "none"),
+        (Method::DELETE, "none"),
+    ] {
+        let req = Request::new(method.clone(), format!("http://{addr}/length"));
+        let res = client.send(req).await.unwrap();
+        assert_eq!(res.body, want, "{method}");
+    }
 }
