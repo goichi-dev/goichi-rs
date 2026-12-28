@@ -212,6 +212,41 @@ async fn tcp_with_tls_on_both_sides() {
 }
 
 #[tokio::test]
+async fn tcp_takes_a_tls_client_that_just_leaves_for_no_error() {
+    let (up, _) = tls_echo().await;
+    let errors = Arc::new(AtomicUsize::new(0));
+    let count = errors.clone();
+    let (closed, mut ends) = tokio::sync::mpsc::unbounded_channel();
+    let proxy = TcpProxy::builder([format!("localhost:{}", up.port())])
+        .tls_config(trusting_test_ca())
+        .on_error(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+        })
+        .on_close(move |_| {
+            let _ = closed.send(());
+            std::future::ready(())
+        })
+        .build();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(proxy.serve_tls(listener, TlsConfig::from_pem(CERT, KEY).unwrap()));
+    let client = tokio_rustls::TlsConnector::from(Arc::new(trusting_test_ca()));
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let mut stream = client
+        .connect("localhost".try_into().unwrap(), stream)
+        .await
+        .unwrap();
+    stream.write_all(b"tea").await.unwrap();
+    let mut back = [0; 3];
+    stream.read_exact(&mut back).await.unwrap();
+    let (mut tcp, _) = stream.into_inner();
+    tcp.shutdown().await.unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(10), ends.recv()).await;
+    assert!(end.is_ok(), "the connection never ended");
+    assert_eq!(errors.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn tcp_does_not_trust_a_certificate_it_cannot_check() {
     let (up, handshakes) = tls_echo().await;
     let errors = Arc::new(Mutex::new(Vec::new()));

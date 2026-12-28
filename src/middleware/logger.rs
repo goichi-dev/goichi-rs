@@ -142,6 +142,21 @@ impl Logger {
     }
 }
 
+/// A client may send bytes above ASCII unencoded, and some of them steer a terminal.
+fn printable(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c.is_ascii() && !c.is_ascii_control() {
+            out.push(c);
+        } else {
+            for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    out
+}
+
 impl Middleware for Logger {
     fn call(&self, c: Context, next: Next) -> BoxFuture<Result<Response>> {
         let this = self.clone();
@@ -152,7 +167,7 @@ impl Middleware for Logger {
             let start = Instant::now();
             let mut record = LogRecord {
                 method: c.method().clone(),
-                path: c.path().to_owned(),
+                path: printable(c.path()),
                 route: c.route().map(|r| r.path().to_owned()),
                 status: StatusCode::OK,
                 duration: Duration::ZERO,

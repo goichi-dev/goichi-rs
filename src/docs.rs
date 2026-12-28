@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -14,6 +14,7 @@ use crate::input::Content;
 use crate::route::{RouteEntry, RouteInfo, TypedDocs};
 
 const WORK: &str = "x-goichi";
+const SCHEMAS: &str = "#/components/schemas/";
 const SCALAR_JS: &str =
     "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.86.2/dist/browser/standalone.js";
 const SCALAR_JS_HASH: &str =
@@ -128,6 +129,7 @@ impl Docs {
     /// `own_errors` says that errors are answered with goichi's `{"error": "..."}`.
     pub(crate) fn spec(&self, routes: &[RouteEntry], own_errors: bool) -> Value {
         let mut generator = SchemaSettings::openapi3().into_generator();
+        let mut answers = SchemaSettings::openapi3().for_serialize().into_generator();
         let mut paths = Map::new();
         let mut typed = Vec::new();
 
@@ -166,7 +168,7 @@ impl Docs {
 
             let mut responses = Map::new();
             if let Some(docs) = &info.typed {
-                typed_responses(docs, &mut generator, own_errors, &mut responses);
+                typed_responses(docs, &mut answers, own_errors, &mut responses);
                 typed.push((operation_pointer(info, method), docs.input));
                 if info.request.is_none()
                     && let Some(body) = &docs.input.body
@@ -186,7 +188,7 @@ impl Docs {
                 if let Some(schema) = schema {
                     response.insert(
                         "content".into(),
-                        json!({ "application/json": { "schema": schema(&mut generator) } }),
+                        json!({ "application/json": { "schema": schema(&mut answers) } }),
                     );
                 }
                 responses.insert(status.as_str().into(), Value::Object(response));
@@ -215,7 +217,6 @@ impl Docs {
         if let Some(description) = &self.description {
             info["description"] = json!(description);
         }
-        let mut spec = json!({ "openapi": "3.0.3", "info": info, "paths": paths });
         let mut components = Map::new();
         let parts: Vec<[Value; 3]> = typed
             .iter()
@@ -224,7 +225,9 @@ impl Docs {
                     .map(|part| part.map_or(Value::Null, |p| (p.inline)(&mut generator).into()))
             })
             .collect();
-        let schemas = generator.take_definitions(true);
+        let mut schemas = generator.take_definitions(true);
+        add_answers(&mut schemas, answers.take_definitions(true), &mut paths);
+        let mut spec = json!({ "openapi": "3.0.3", "info": info, "paths": paths });
         if !schemas.is_empty() {
             components.insert("schemas".into(), Value::Object(schemas));
         }
@@ -328,6 +331,91 @@ fn parameter(segment: &str) -> Option<&str> {
 fn operation_pointer(info: &RouteInfo, method: &Method) -> String {
     let path = pointer(&openapi_path(&info.path));
     format!("/paths/{path}/{}", method.as_str().to_ascii_lowercase())
+}
+
+/// Adds the schemas of the answers to those of the requests. A type is not always the same in both: a field may
+/// be read or written only, or have another name. The one of the answers is called `<name>Output` then.
+fn add_answers(
+    schemas: &mut Map<String, Value>,
+    answers: Map<String, Value>,
+    paths: &mut Map<String, Value>,
+) {
+    let mut endings: HashMap<String, String> = HashMap::new();
+    loop {
+        let differ: Vec<&String> = answers
+            .iter()
+            .filter(|(name, schema)| {
+                !endings.contains_key(*name)
+                    && schemas
+                        .get(*name)
+                        .is_some_and(|s| s != *schema || refers(schema, &endings))
+            })
+            .map(|(name, _)| name)
+            .collect();
+        if differ.is_empty() {
+            break;
+        }
+        for name in differ {
+            let mut ending = "Output".to_owned();
+            while [&*schemas, &answers]
+                .iter()
+                .any(|all| all.contains_key(&format!("{name}{ending}")))
+            {
+                ending.push('_');
+            }
+            endings.insert(name.clone(), ending);
+        }
+    }
+    for (name, mut schema) in answers {
+        rename(&mut schema, &endings);
+        let ending = endings.get(&name).map_or("", String::as_str);
+        schemas.insert(format!("{name}{ending}"), schema);
+    }
+    let operations = paths
+        .values_mut()
+        .filter_map(Value::as_object_mut)
+        .flat_map(Map::values_mut);
+    for op in operations {
+        if let Some(responses) = op.get_mut("responses") {
+            rename(responses, &endings);
+        }
+    }
+}
+
+fn refers(schema: &Value, endings: &HashMap<String, String>) -> bool {
+    match schema {
+        Value::Object(members) => members.iter().any(|(key, value)| match value {
+            Value::String(to) if key == "$ref" => ending(to, endings).is_some(),
+            value => refers(value, endings),
+        }),
+        Value::Array(items) => items.iter().any(|item| refers(item, endings)),
+        _ => false,
+    }
+}
+
+fn rename(schema: &mut Value, endings: &HashMap<String, String>) {
+    match schema {
+        Value::Object(members) => {
+            for (key, value) in members {
+                match value {
+                    Value::String(to) if key == "$ref" => {
+                        if let Some(ending) = ending(to, endings) {
+                            to.push_str(ending);
+                        }
+                    }
+                    value => rename(value, endings),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| rename(item, endings)),
+        _ => {}
+    }
+}
+
+fn ending<'a>(reference: &str, endings: &'a HashMap<String, String>) -> Option<&'a str> {
+    let name = crate::router::decode(reference.strip_prefix(SCHEMAS)?);
+    let name = name.replace("~1", "/").replace("~0", "~");
+    endings.get(&name).map(String::as_str)
 }
 
 fn typed_responses(

@@ -86,7 +86,45 @@ async fn a_stranger_does_not_reach_the_answer_for_unknown_paths() {
     })
     .await;
     assert_eq!(send(addr, "GET", "/none", &[]).await.status, 401);
+    let preflight = [("Access-Control-Request-Method", "GET")];
+    let mut answers = Vec::new();
+    for path in ["/none", "/ok", "/"] {
+        let r = send(addr, "OPTIONS", path, &preflight).await;
+        assert_eq!((r.status, r.body.as_str()), (204, ""), "{path}");
+        answers.push(r.header("allow").map(str::to_owned));
+    }
+    assert_eq!(answers, [None, None, None]);
     assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_failure_the_app_answers_with_200_is_not_kept() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let count = ran.clone();
+    let mut app = App::new();
+    app.wrap(Cache::new());
+    app.on_error(|err: &Error, reply: Reply| {
+        let mut res = reply.json(&json!({ "ok": false, "why": err.client_message() }))?;
+        *res.status_mut() = StatusCode::OK;
+        Ok(res)
+    });
+    app.get("/report", move |c: Context| {
+        let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+        async move {
+            if first {
+                return Err(Error::internal("the database is away"));
+            }
+            c.text("good")
+        }
+    });
+    let addr = start(app).await;
+    let r = send(addr, "GET", "/report", &[]).await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("\"ok\":false"), "{}", r.body);
+    for _ in 0..2 {
+        assert_eq!(send(addr, "GET", "/report", &[]).await.body, "good");
+    }
+    assert_eq!(ran.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

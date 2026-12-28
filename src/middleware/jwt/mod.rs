@@ -272,8 +272,8 @@ impl Jwt {
         }))
     }
 
-    /// Fetches the key set with `client`, whose limits hold in place of 10 seconds, 1 MiB and
-    /// five redirects.
+    /// Fetches the key set with `client`, whose limits hold in place of 10 seconds and
+    /// five redirects. A set above 1 MiB is refused with any client.
     ///
     /// # Panics
     ///
@@ -545,12 +545,7 @@ impl Middleware for Jwt {
                 let preflight = c.method() == Method::OPTIONS
                     && c.headers().contains_key("access-control-request-method");
                 if preflight {
-                    let next = if c.route().is_some() {
-                        next.preflight()
-                    } else {
-                        next
-                    };
-                    return Ok(next.run(c).await);
+                    return Ok(next.preflight().run(c).await);
                 }
                 return Ok(unauthorized("missing bearer token"));
             };

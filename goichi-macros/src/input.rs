@@ -61,6 +61,14 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         from.push(source_of(field, &names)?);
     }
     unique(&from)?;
+    for field in &fields.named {
+        if SerdeField::of(&field.attrs)?.flatten && is_option(&field.ty) {
+            return Err(syn::Error::new(
+                field.ty.span(),
+                "a flattened Option is None as soon as anything in it is wrong, without a word: write its fields out as Option",
+            ));
+        }
+    }
 
     let mut body = Part { fields: Vec::new() };
     let mut parts = Source::ALL.map(|_| Part { fields: Vec::new() });
@@ -105,9 +113,17 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let ty = format_ident!("__GoichiBody");
         let fact = part_facts(&body, &names)?;
         structs.push(part_struct(input, &ty, &body, None)?);
+        let shown = format_ident!("__GoichiBodySchema");
+        structs.push(body_schema(
+            input,
+            &ty,
+            &shown,
+            &title_of(input, &body)?,
+            is_whole(input, &body),
+        ));
         reads.push(quote!(let __goichi_body: #ty = ::goichi::__private::body(c).await?;));
         docs.push(quote!(body: ::core::option::Option::Some(
-            ::goichi::__private::Part::new::<#ty>(&[], |describer| { #fact })
+            ::goichi::__private::Part::new::<#shown>(&[], |describer| { #fact })
         ),));
         set.extend(body.fields.iter().map(|(field, _)| {
             let ident = &field.ident;
@@ -176,19 +192,20 @@ fn part_struct(
         if !kept.is_empty() {
             attrs.push(quote!(#[serde(#(#kept),*)]));
         }
-        if source.is_none() && (attr.path().is_ident("doc") || attr.path().is_ident("schemars")) {
+        if source.is_none() && attr.path().is_ident("doc") {
             attrs.push(quote!(#attr));
         }
+        if source.is_none() && attr.path().is_ident("schemars") {
+            let kept: Vec<Meta> = metas_of(attr)
+                .into_iter()
+                .filter(|m| !m.path().is_ident("crate") && !m.path().is_ident("rename"))
+                .collect();
+            if !kept.is_empty() {
+                attrs.push(quote!(#[schemars(#(#kept),*)]));
+            }
+        }
     }
-    let whole = match &input.data {
-        Data::Struct(data) => data.fields.len() == part.fields.len(),
-        _ => false,
-    };
-    let title = if whole {
-        input.ident.unraw().to_string()
-    } else {
-        format!("{}Body", input.ident.unraw())
-    };
+    let title = title_of(input, part)?;
     let mut fields = Vec::new();
     for (field, from) in &part.fields {
         fields.push(part_field(field, from.as_ref()));
@@ -200,6 +217,79 @@ fn part_struct(
         #(#attrs)*
         struct #ty { #(#fields)* }
     })
+}
+
+fn is_option(ty: &syn::Type) -> bool {
+    matches!(ty, syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Option"))
+}
+
+fn is_whole(input: &DeriveInput, part: &Part<'_>) -> bool {
+    match &input.data {
+        Data::Struct(data) => data.fields.len() == part.fields.len(),
+        _ => false,
+    }
+}
+
+/// The name of the body in the API reference: that of the struct when it holds nothing else.
+fn title_of(input: &DeriveInput, part: &Part<'_>) -> syn::Result<String> {
+    let mut name = input.ident.unraw().to_string();
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("schemars")) {
+        for meta in metas_of(attr) {
+            if let Meta::NameValue(pair) = &meta
+                && pair.path.is_ident("rename")
+            {
+                name = string(&pair.value)
+                    .ok_or_else(|| syn::Error::new(pair.value.span(), "a name is expected here"))?
+                    .value();
+            }
+        }
+    }
+    if !is_whole(input, part) {
+        name.push_str("Body");
+    }
+    Ok(name)
+}
+
+/// The schema of the body under an identity of its own, as another type may have its name: a struct in another
+/// function, or `OrderBody` next to `Order`. When it is all of the struct it is the same as that of the struct.
+fn body_schema(
+    input: &DeriveInput,
+    ty: &syn::Ident,
+    shown: &syn::Ident,
+    title: &str,
+    whole: bool,
+) -> TokenStream {
+    let own = quote!(::core::concat!(
+        ::core::module_path!(), "::", #title, " ", ::core::line!(), ":", ::core::column!()
+    ));
+    let id = if whole {
+        let name = &input.ident;
+        quote!((&::goichi::__private::Type::<#name>(::core::marker::PhantomData)).schema_id(#own))
+    } else {
+        quote!(::std::borrow::Cow::Borrowed(#own))
+    };
+    quote! {
+        struct #shown;
+
+        #[automatically_derived]
+        impl ::goichi::schemars::JsonSchema for #shown {
+            fn schema_name() -> ::std::borrow::Cow<'static, str> {
+                ::std::borrow::Cow::Borrowed(#title)
+            }
+
+            fn schema_id() -> ::std::borrow::Cow<'static, str> {
+                #[allow(unused_imports)]
+                use ::goichi::__private::{NoSchema as _, OwnSchema as _};
+                #id
+            }
+
+            fn json_schema(
+                generator: &mut ::goichi::schemars::SchemaGenerator,
+            ) -> ::goichi::schemars::Schema {
+                <#ty as ::goichi::schemars::JsonSchema>::json_schema(generator)
+            }
+        }
+    }
 }
 
 fn part_field(field: &Field, from: Option<&From>) -> TokenStream {
@@ -234,6 +324,10 @@ fn serde_metas(attr: &Attribute) -> Vec<Meta> {
     if !attr.path().is_ident("serde") {
         return Vec::new();
     }
+    metas_of(attr)
+}
+
+fn metas_of(attr: &Attribute) -> Vec<Meta> {
     attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
         .map(|list| list.into_iter().collect())
         .unwrap_or_default()

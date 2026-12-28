@@ -25,6 +25,10 @@ pub(crate) struct Failed;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Found;
 
+/// Marks the answer of an upstream of `Proxy`, whose pages goichi knows nothing about.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Proxied;
+
 /// The error a response of goichi's own was made from, for `App::on_error`.
 #[derive(Clone, Debug)]
 pub(crate) struct Refusal(pub(crate) Arc<Error>);
@@ -174,6 +178,9 @@ pub(crate) fn answer_error(on_error: &OnError, mut res: Response) -> Response {
         }
     }
     own.extensions_mut().extend(parts.extensions);
+    if own.status().is_success() {
+        own.extensions_mut().insert(Failed);
+    }
     own
 }
 

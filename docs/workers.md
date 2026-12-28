@@ -243,7 +243,7 @@ async fn search(c: Context) -> Result<Response> {
     let db = Db::of(&c, "DB")?;
     let orders: Vec<Order> = db
         .query("SELECT id, customer, note FROM orders WHERE closed = 0")
-        .push_if(c.query("name").as_deref().map(d1::contains), " AND customer LIKE ? ESCAPE '\\'")
+        .push_if(c.query("name"), " AND instr(lower(customer), lower(?)) > 0")
         .push(" ORDER BY id DESC")
         .page(1, 20)
         .all()

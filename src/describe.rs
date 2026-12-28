@@ -1,10 +1,10 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::docs::{SchemaFn, inline_schema_of, schema_of};
@@ -37,7 +37,7 @@ pub struct Part {
 }
 
 impl Part {
-    pub fn new<T: DeserializeOwned + JsonSchema>(
+    pub fn new<T: JsonSchema>(
         names: &'static [&'static str],
         describe: fn(&mut Describer<'_>),
     ) -> Self {
@@ -376,6 +376,27 @@ below!("items": [] Vec<T> [] VecDeque<T> [] BTreeSet<T> [S] HashSet<T, S> [const
 below!("additionalProperties": [K] BTreeMap<K, T> [K, S] HashMap<K, T, S>);
 
 pub struct Type<T: ?Sized>(pub PhantomData<T>);
+
+/// The identity of the schema of a type: its own when it has one, or else `other`.
+pub trait OwnSchema {
+    fn schema_id(&self, other: &'static str) -> Cow<'static, str>;
+}
+
+pub trait NoSchema {
+    fn schema_id(&self, other: &'static str) -> Cow<'static, str>;
+}
+
+impl<T: JsonSchema> OwnSchema for Type<T> {
+    fn schema_id(&self, _: &'static str) -> Cow<'static, str> {
+        T::schema_id()
+    }
+}
+
+impl<T> NoSchema for &Type<T> {
+    fn schema_id(&self, other: &'static str) -> Cow<'static, str> {
+        Cow::Borrowed(other)
+    }
+}
 
 pub trait Facts {
     fn describe(&self, describer: &mut Describer<'_>);

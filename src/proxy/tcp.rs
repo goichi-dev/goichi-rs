@@ -543,6 +543,7 @@ fn hung_up(err: &BoxError) -> bool {
                 | io::ErrorKind::ConnectionAborted
                 | io::ErrorKind::BrokenPipe
                 | io::ErrorKind::NotConnected
+                | io::ErrorKind::UnexpectedEof
         )
     })
 }

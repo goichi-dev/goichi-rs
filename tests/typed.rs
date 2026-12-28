@@ -775,3 +775,136 @@ fn an_input_no_request_can_fill_panics_when_the_route_is_added() {
         assert!(message.contains("cannot fill"), "{message}");
     }
 }
+
+mod same_names {
+    use super::*;
+
+    #[derive(Deserialize, Validate, Input)]
+    #[schemars(crate = "goichi::schemars", inline)]
+    pub struct Bill {
+        #[input(path)]
+        pub id: u64,
+        pub content: BillBody,
+        pub amount: u32,
+    }
+
+    #[derive(Deserialize, Serialize, JsonSchema)]
+    pub struct BillBody {
+        pub text: String,
+    }
+
+    pub fn two_forms(app: &mut App) {
+        fn one(app: &mut App) {
+            #[derive(Deserialize, Validate, Input)]
+            struct Form {
+                first: String,
+            }
+            app.post_typed("/one", |_, form: Form| async { Ok(form.first) });
+        }
+        #[derive(Deserialize, Validate, Input)]
+        struct Form {
+            second: String,
+        }
+        one(app);
+        app.post_typed("/two", |_, form: Form| async { Ok(form.second) });
+    }
+
+    #[derive(Deserialize, Serialize, Validate, Input, JsonSchema)]
+    pub struct Comment {
+        #[validate(required)]
+        pub text: String,
+        #[serde(default)]
+        pub replies: Vec<Comment>,
+    }
+
+    #[derive(Deserialize, Serialize, Validate, Input, JsonSchema)]
+    pub struct User {
+        #[serde(skip_deserializing)]
+        pub id: u64,
+        pub name: String,
+        #[serde(skip_serializing)]
+        pub password: String,
+        pub friends: Vec<Friend>,
+    }
+
+    #[derive(Deserialize, Serialize, JsonSchema)]
+    pub struct Friend {
+        #[serde(rename(serialize = "since", deserialize = "from"))]
+        pub since: String,
+    }
+}
+
+fn body_of<'a>(spec: &'a Value, path: &str) -> &'a Value {
+    let schema =
+        &spec["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"];
+    follow(spec, schema)
+}
+
+fn follow<'a>(spec: &'a Value, schema: &'a Value) -> &'a Value {
+    match schema["$ref"].as_str() {
+        Some(to) => spec.pointer(&to[1..]).unwrap_or_else(|| panic!("{to}")),
+        None => schema,
+    }
+}
+
+fn members(schema: &Value) -> Vec<&str> {
+    let mut names: Vec<&str> = schema["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{schema}"))
+        .keys()
+        .map(String::as_str)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+#[tokio::test]
+async fn two_types_of_one_name_are_told_apart() {
+    use same_names::*;
+
+    let mut app = App::new();
+    app.docs(Docs::new("Bills"));
+    app.post_typed("/bills/:id", |_, bill: Bill| async move {
+        let _ = (bill.id, bill.amount);
+        Ok(bill.content)
+    });
+    two_forms(&mut app);
+    app.post_typed("/comments", |_, comment: Comment| async { Ok(comment) });
+    let spec = spec(&mut app).await;
+    let bill = body_of(&spec, "/bills/{id}");
+    assert_eq!(members(bill), ["amount", "content"]);
+    assert_eq!(
+        members(follow(&spec, &bill["properties"]["content"])),
+        ["text"]
+    );
+    assert_eq!(members(body_of(&spec, "/one")), ["first"]);
+    assert_eq!(members(body_of(&spec, "/two")), ["second"]);
+    let comment = body_of(&spec, "/comments");
+    let replies = follow(&spec, &comment["properties"]["replies"]["items"]);
+    assert_eq!(replies, comment);
+}
+
+#[tokio::test]
+async fn an_answer_is_shown_as_it_is_written() {
+    use same_names::*;
+
+    let mut app = App::new();
+    app.docs(Docs::new("Users"));
+    app.post_typed("/users", |_, user: User| async { Ok(user) });
+    let spec = spec(&mut app).await;
+    let request = body_of(&spec, "/users");
+    assert_eq!(members(request), ["friends", "name", "password"]);
+    let friend = follow(&spec, &request["properties"]["friends"]["items"]);
+    assert_eq!(members(friend), ["from"]);
+    let answer = &spec["paths"]["/users"]["post"]["responses"]["201"];
+    let answer = follow(&spec, &answer["content"]["application/json"]["schema"]);
+    assert_eq!(members(answer), ["friends", "id", "name"]);
+    let friend = follow(&spec, &answer["properties"]["friends"]["items"]);
+    assert_eq!(members(friend), ["since"]);
+    let names: Vec<&String> = spec["components"]["schemas"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(names, ["Friend", "FriendOutput", "User", "UserOutput"]);
+}

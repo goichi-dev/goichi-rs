@@ -714,3 +714,70 @@ async fn an_answer_on_its_way_counts_on_its_upstream() {
     }
     assert!(first.await.unwrap().ends_with("0\r\n\r\n"));
 }
+
+#[tokio::test]
+async fn http2_clients_reach_the_upstream_with_their_host_and_cookies() {
+    use goichi::http::Request;
+    use http_body_util::{BodyExt, Empty};
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+
+    let mut up = App::new();
+    up.get("/*path", |c: Context| async move {
+        let line = format!(
+            "{:?} {:?} {:?}",
+            c.header("host"),
+            c.header("x-forwarded-host"),
+            c.headers().get_all("cookie").iter().collect::<Vec<_>>(),
+        );
+        c.text(line)
+    });
+    let up = start(up).await;
+    let addr = front(Proxy::builder([url(up)]).build()).await;
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let (mut client, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tcp))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let req = Request::get("http://shop.example/api/me")
+        .header("cookie", "a=1")
+        .header("cookie", "b=2")
+        .body(Empty::<bytes::Bytes>::new())
+        .unwrap();
+    let res = client.send_request(req).await.unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        body,
+        r#"Some("shop.example") Some("shop.example") ["a=1; b=2"]"#
+    );
+}
+
+#[tokio::test]
+async fn a_page_of_an_upstream_gets_no_policy_it_did_not_send() {
+    fn page(c: Context, html: &'static str) -> goichi::Result<goichi::Response> {
+        let mut res = c.text(html)?;
+        let html = goichi::http::HeaderValue::from_static("text/html");
+        res.headers_mut().insert("content-type", html);
+        Ok(res)
+    }
+    let upstream = start({
+        let mut app = App::with_config(goichi::Config {
+            security_headers: false,
+            ..Default::default()
+        });
+        app.get("/*path", |c: Context| async move {
+            page(c, "<script>1</script>")
+        });
+        app
+    })
+    .await;
+    let mut app = App::new();
+    app.proxy("/api", Proxy::builder([url(upstream)]).build());
+    app.get("/own", |c: Context| async move { page(c, "<p>1</p>") });
+    let addr = start(app).await;
+    let page = send(addr, "GET", "/api/page", &[]).await;
+    assert_eq!(page.header("content-security-policy"), None);
+    assert_eq!(page.header("x-content-type-options"), Some("nosniff"));
+    let own = send(addr, "GET", "/own", &[]).await;
+    assert!(own.header("content-security-policy").is_some());
+}

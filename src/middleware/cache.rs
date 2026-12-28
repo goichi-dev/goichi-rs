@@ -11,6 +11,7 @@ use hyper::header::{
 use hyper::{Method, StatusCode};
 use sha2::{Digest, Sha256};
 
+use crate::chain::Failed;
 use crate::middleware::{Claims, kept};
 use crate::rt::Instant;
 use crate::session::Session;
@@ -302,6 +303,7 @@ impl Middleware for Cache {
                     .iter()
                     .any(|v| no_store(v.as_bytes()))
                 || res.extensions().get::<Private>().is_some()
+                || res.extensions().get::<Failed>().is_some()
                 || private.marked()
                 || session.is_some_and(|s| s.changed())
             {
