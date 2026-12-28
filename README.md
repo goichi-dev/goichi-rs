@@ -39,7 +39,7 @@ already trusts. goichi-rs adds the layer on top.
 - Built-in middleware: `Jwt` (HMAC only, `exp` required, `no_auth` routes
   exempt), `KeyAuth` and `BasicAuth` (compared in constant time), `Csrf` (no tokens),
   `Cors` (no origin allowed until listed; preflight answered before
-  auth), `RequestId`, `Logger` (a line, or a record for a log of your own), `ETag`, `Favicon`, `RateLimit` (per client address, spoofed
+  auth), `RequestId`, `Logger` (a line, or a record for a log of your own), `Prometheus`, `ETag`, `Favicon`, `RateLimit` (per client address, spoofed
   forwarding headers ignored, bounded memory), `Timeout` (streams keep
   flowing past the deadline), `Compress` (gzip/deflate, files streamed
   through the encoder, never SSE or other streams), `Webhook` (HMAC
