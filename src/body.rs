@@ -9,9 +9,44 @@ use http_body_util::combinators::UnsyncBoxBody;
 /// The body of a request that came in.
 #[cfg(not(target_family = "wasm"))]
 pub type Inbound = hyper::body::Incoming;
-/// The body of a request that came in.
+/// The body of a request that came in. The mutex is never locked: it makes
+/// the type `Sync`, as the body of a server is, so that a handler can hold
+/// `&Context` while it waits.
 #[cfg(target_family = "wasm")]
-pub type Inbound = Body;
+pub struct Inbound(std::sync::Mutex<Body>);
+
+#[cfg(target_family = "wasm")]
+impl Inbound {
+    pub(crate) fn new(body: Body) -> Self {
+        Self(std::sync::Mutex::new(body))
+    }
+
+    fn inner(&mut self) -> &mut Body {
+        self.0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl http_body::Body for Inbound {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        Pin::new(self.inner()).poll_frame(cx)
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl std::fmt::Debug for Inbound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Inbound")
+    }
+}
 
 /// The error type a streaming body may fail with.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;

@@ -579,7 +579,7 @@ impl Remote {
         let n = self.nanos(now);
         let until = n.saturating_add(STORE_REST.as_nanos() as u64);
         if self.rest_until.swap(until, Ordering::Relaxed) <= n {
-            eprintln!("goichi: cache store: {}", err.escape_debug());
+            crate::rt::log_line!("goichi: cache store: {}", err.escape_debug());
         }
     }
 

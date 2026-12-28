@@ -164,7 +164,8 @@ impl Context {
     /// on a TLS connection served by `App::listen_tls` (which cannot be
     /// faked), its URI carries the `https` scheme (as HTTP/2 requests over
     /// TLS do), or the first `X-Forwarded-Proto` value is `https`, as a
-    /// proxy that terminated TLS sets it.
+    /// proxy that terminated TLS sets it. In a Cloudflare Worker only the
+    /// URI counts, which Cloudflare writes.
     ///
     /// On plain connections the last two are sent by the client unless a
     /// proxy in front of the app replaces them, so a client can claim HTTPS
@@ -176,6 +177,9 @@ impl Context {
     pub fn is_https(&self) -> bool {
         if self.tls().is_some() || self.uri().scheme_str() == Some("https") {
             return true;
+        }
+        if cfg!(target_family = "wasm") {
+            return false;
         }
         self.header("x-forwarded-proto")
             .and_then(|v| v.split(',').next())

@@ -441,9 +441,10 @@ impl Inner {
             .swap(now.saturating_add(STORE_RETRY), Ordering::AcqRel)
             == 0
         {
-            eprintln!(
+            crate::rt::log_line!(
                 "goichi: rate limit {:?}: the store failed, this instance counts alone: {:?}",
-                shared.name, err
+                shared.name,
+                err
             );
         }
         self.local(key, now)

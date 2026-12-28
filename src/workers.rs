@@ -8,7 +8,7 @@ use hyper::{Request, Response};
 
 use crate::app::{RemoteAddr, Server};
 use crate::conn::ConnState;
-use crate::{App, Body};
+use crate::{App, Body, Inbound};
 
 pub use worker;
 
@@ -27,7 +27,7 @@ impl Worker {
     /// so that its first request finds the code compiled. Call it from
     /// `#[event(start)]`. Middleware sees no `worker::Env` then.
     pub fn warm(&self) {
-        let mut req = Request::new(Body::empty());
+        let mut req = Request::new(Inbound::new(Body::empty()));
         *req.uri_mut() = hyper::Uri::from_static("/goichi-warm-up");
         let mut answer = std::pin::pin!(self.0.handle(req, ConnState::new()));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -41,7 +41,7 @@ impl Worker {
         req: worker::HttpRequest,
         env: worker::Env,
     ) -> worker::Result<worker::HttpResponse> {
-        let mut req: Request<Body> = req.map(Body::new);
+        let mut req = req.map(|body| Inbound::new(Body::new(body)));
         let peer = req
             .headers()
             .get("cf-connecting-ip")

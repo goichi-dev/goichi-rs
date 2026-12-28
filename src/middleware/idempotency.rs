@@ -428,7 +428,7 @@ fn header_bytes(headers: &HeaderMap, name: hyper::header::HeaderName) -> Vec<u8>
 }
 
 fn log_store_error(msg: &str) {
-    eprintln!("goichi: idempotency store: {}", msg.escape_debug());
+    crate::rt::log_line!("goichi: idempotency store: {}", msg.escape_debug());
 }
 
 fn unavailable(log: Option<&str>) -> Response {

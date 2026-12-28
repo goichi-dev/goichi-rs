@@ -20,3 +20,8 @@ desktop.ini
 /fuzz/target
 /fuzz/corpus
 /fuzz/artifacts
+
+/worker-test/target
+/worker-test/build
+/worker-test/node_modules
+/worker-test/.wrangler

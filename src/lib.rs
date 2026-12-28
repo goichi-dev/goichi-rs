@@ -22,6 +22,29 @@
 //! }
 //! ```
 
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
+
+#[cfg(all(target_family = "wasm", not(feature = "workers")))]
+compile_error!(
+    "goichi runs as WebAssembly in a Cloudflare Worker only: enable the feature `workers`"
+);
+#[cfg(all(
+    target_family = "wasm",
+    any(
+        feature = "tls",
+        feature = "autotls",
+        feature = "proxy",
+        feature = "mqtt",
+        feature = "httpclient",
+        feature = "grpc",
+        feature = "connect",
+        feature = "mcp"
+    )
+))]
+compile_error!(
+    "a Cloudflare Worker cannot use the features tls, autotls, proxy, proxy-tls, mqtt, httpclient, httpclient-tls, grpc, connect and mcp"
+);
+
 mod app;
 #[cfg(not(target_family = "wasm"))]
 mod apptest;

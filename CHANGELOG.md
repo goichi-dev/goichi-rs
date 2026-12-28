@@ -8,6 +8,13 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **An app runs as a Cloudflare Worker**, compiled to WebAssembly, with the new feature `workers`:
+  `App::into_worker` and `workers::Worker`. Routes, middleware, sessions, streams and GraphQL answer
+  as they do on a server; what needs a socket does not compile there. See `docs/workers.md`.
+- `Inbound` names the type of a request body, for the `tower` services behind `App::mount`.
+
 ## [0.0.18] - 2026-12-27
 
 ### Added

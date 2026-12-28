@@ -9,6 +9,24 @@ pub(crate) use tokio::time::timeout;
 #[cfg(target_family = "wasm")]
 pub(crate) use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
+/// Writes a line to standard error, which a Worker does not have: there it
+/// goes to the log of Cloudflare, as an error or, with `info:`, as a message.
+macro_rules! log_line {
+    (info: $($arg:tt)*) => {{
+        #[cfg(not(target_family = "wasm"))]
+        eprintln!($($arg)*);
+        #[cfg(target_family = "wasm")]
+        worker::console_log!($($arg)*);
+    }};
+    ($($arg:tt)*) => {{
+        #[cfg(not(target_family = "wasm"))]
+        eprintln!($($arg)*);
+        #[cfg(target_family = "wasm")]
+        worker::console_error!($($arg)*);
+    }};
+}
+pub(crate) use log_line;
+
 #[cfg(target_family = "wasm")]
 pub(crate) async fn timeout<F: Future>(
     limit: std::time::Duration,
