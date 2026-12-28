@@ -87,6 +87,7 @@ mod stop;
 pub mod tls;
 pub mod upload;
 pub mod validate;
+mod values;
 #[cfg(target_family = "wasm")]
 pub mod workers;
 #[cfg(not(target_family = "wasm"))]

@@ -131,6 +131,10 @@ pub fn app() -> App {
             let order: Order = c.bind().await?;
             c.status(StatusCode::CREATED).json(&order)
         })
+        .get("/order", |c: Context| async move {
+            let order: Order = c.bind_query()?;
+            c.json(&order)
+        })
         .post("/any", |mut c: Context| async move {
             let v: Value = c.bind_json().await?;
             c.json(&v)

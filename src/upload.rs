@@ -42,7 +42,7 @@ use crate::{Error, Result};
 
 const DEFAULT_MAX: u64 = 10 << 20;
 const SNIFF_LEN: usize = 512;
-const MAX_FIELDS: usize = 10_000;
+pub(crate) const MAX_FIELDS: usize = 10_000;
 const MAX_PARTS: usize = 1_000;
 
 const UPLOAD_EXT: &[(&str, &str)] = &[
@@ -75,6 +75,10 @@ impl Form {
             .iter()
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
+    }
+
+    pub(crate) fn pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.values.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
 
     /// Every value of field `name`.
@@ -144,6 +148,11 @@ pub struct UploadRules {
     /// file's content and never from its name or the content type the
     /// client sent. Nothing is accepted while it is empty.
     pub types: Vec<String>,
+}
+
+pub(crate) fn is_form(content_type: &str) -> bool {
+    has_media_type(content_type, "application/x-www-form-urlencoded")
+        || has_media_type(content_type, "multipart/form-data")
 }
 
 pub(crate) async fn parse(content_type: Option<&str>, body: Bytes) -> Result<Form> {
