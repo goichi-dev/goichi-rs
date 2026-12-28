@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "goichi-macros", "goichi-redis"]
+members = [".", "goichi-macros", "goichi-otel", "goichi-redis"]
 exclude = ["fuzz", "worker-test"]
 
 [package]
@@ -13,7 +13,7 @@ repository = "https://github.com/goichi-dev/goichi-rs"
 readme = "README.md"
 keywords = ["web", "framework", "http", "hyper", "api"]
 categories = ["web-programming::http-server", "network-programming"]
-exclude = [".github/", ".claude/", "osv-scanner.toml", "fuzz/", "goichi-macros/", "goichi-redis/", "worker-test/"]
+exclude = [".github/", ".claude/", "osv-scanner.toml", "fuzz/", "goichi-macros/", "goichi-otel/", "goichi-redis/", "worker-test/"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

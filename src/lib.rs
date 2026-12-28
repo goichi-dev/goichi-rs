@@ -105,6 +105,7 @@ pub use context::{Context, Reply};
 pub use cookie::{Cookie, SameSite};
 pub use docs::Docs;
 pub use error::{Error, Result};
+pub use forwarded::TrustedProxies;
 pub use goichi_macros::{Input, Validate};
 pub use http;
 pub use hyper::{Method, StatusCode};

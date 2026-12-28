@@ -2,6 +2,9 @@ use std::fmt;
 
 use hyper::StatusCode;
 
+use crate::Response;
+use crate::chain::{Answered, Refusal};
+
 /// The result type handlers return.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -48,6 +51,15 @@ impl Error {
     /// A `500 Internal Server Error` carrying a message for the server log.
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
+    }
+
+    /// The error a response was made from, with the message the client does not get to see. Middleware
+    /// reads it after `Next::run`, to log or trace why a request failed.
+    pub fn of(res: &Response) -> Option<&Self> {
+        let ext = res.extensions();
+        ext.get::<Refusal>()
+            .map(|r| &*r.0)
+            .or_else(|| ext.get::<Answered>().map(|a| &*a.0))
     }
 
     /// The HTTP status of this error.

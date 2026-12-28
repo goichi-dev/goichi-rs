@@ -33,6 +33,10 @@ pub(crate) struct Proxied;
 #[derive(Clone, Debug)]
 pub(crate) struct Refusal(pub(crate) Arc<Error>);
 
+/// The error `App::on_error` has answered, for `Error::of`.
+#[derive(Clone, Debug)]
+pub(crate) struct Answered(pub(crate) Arc<Error>);
+
 /// Code that runs around a handler.
 ///
 /// Any `async fn(Context, Next) -> Result<Response>` is a middleware. Call
@@ -178,6 +182,7 @@ pub(crate) fn answer_error(on_error: &OnError, mut res: Response) -> Response {
         }
     }
     own.extensions_mut().extend(parts.extensions);
+    own.extensions_mut().insert(Answered(err));
     if own.status().is_success() {
         own.extensions_mut().insert(Failed);
     }

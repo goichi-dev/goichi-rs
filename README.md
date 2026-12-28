@@ -122,6 +122,11 @@ the rate-limit, session, cache and Idempotency-Key stores and the pub/sub
 broker, with the keys and messages of goichi (Go)'s Redis modules, so Go and
 Rust apps can share one Redis.
 
+## OpenTelemetry
+
+The crate [`goichi-otel`](goichi-otel) records a server span for each request,
+named after its route, and passes the trace on to proxied upstreams.
+
 ## Install
 
 ```toml
