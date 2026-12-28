@@ -83,6 +83,14 @@ impl tower_service::Service<hyper::Request<Incoming>> for Tower {
     }
 }
 
+#[derive(goichi::Input, goichi::Validate)]
+struct Asked {
+    #[input(path)]
+    id: u64,
+    #[validate(required)]
+    name: String,
+}
+
 struct Query(Hits);
 
 #[Object]
@@ -136,6 +144,7 @@ impl ServerHandler for Mcp {}
 enum Served {
     Get,
     Post,
+    Typed,
     Any,
     Param,
     CatchAll,
@@ -152,9 +161,10 @@ enum Served {
     Mcp,
 }
 
-const SERVED: [Served; 16] = [
+const SERVED: [Served; 17] = [
     Served::Get,
     Served::Post,
+    Served::Typed,
     Served::Any,
     Served::Param,
     Served::CatchAll,
@@ -214,6 +224,14 @@ macro_rules! serve_on {
         match $served {
             Served::Get => wrapped!($on.get("/get", answer)),
             Served::Post => wrapped!($on.post("/post", answer)),
+            Served::Typed => {
+                wrapped!(
+                    $on.post_typed("/typed/:id", move |_: Context, input: Asked| {
+                        hits.add();
+                        async move { Ok(format!("{ANSWER}{}{}", input.id, input.name)) }
+                    })
+                )
+            }
             Served::Any => wrapped!($on.any("/any", answer)),
             Served::Param => wrapped!($on.any("/item/:id", answer)),
             Served::CatchAll => wrapped!($on.any("/files/*path", answer)),
@@ -328,6 +346,7 @@ impl Req {
         let (method, path, headers, body): (_, _, Vec<(&str, &str)>, &[u8]) = match served {
             Served::Get => ("GET", "/get", vec![], b""),
             Served::Post => ("POST", "/post", vec![json], b"{}"),
+            Served::Typed => ("POST", "/typed/7", vec![json], br#"{"name":"x"}"#),
             Served::Any => ("POST", "/any", vec![json], b"{}"),
             Served::Param => ("GET", "/item/7", vec![], b""),
             Served::CatchAll => ("GET", "/files/a/b", vec![], b""),

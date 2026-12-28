@@ -107,7 +107,15 @@ fn every_rule_says_what_goichi_says() {
         "v must be one of [web app]"
     );
     assert_eq!(one!(String, [one_of = ["web", "app"]], "app".into()), "");
-    assert_eq!(one!(String, [one_of = ["web", "app"]], "".into()), "");
+    assert_eq!(
+        one!(String, [one_of = ["web", "app"]], "".into()),
+        "v must be one of [web app]"
+    );
+    assert_eq!(
+        one!(String, [omitempty, one_of = ["web", "app"]], "".into()),
+        ""
+    );
+    assert_eq!(one!(Option<String>, [one_of = ["web"]], None), "");
     assert_eq!(one!(i64, [one_of = [-1, 1]], -1), "");
     assert_eq!(one!(i64, [one_of = [-1, 1]], 0), "v must be one of [-1 1]");
     assert_eq!(one!(Option<i64>, [min = 1, one_of = [1]], None), "");

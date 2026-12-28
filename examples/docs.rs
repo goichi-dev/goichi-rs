@@ -1,7 +1,7 @@
 use goichi::middleware::Jwt;
 use goichi::schemars::JsonSchema;
-use goichi::{App, Context, Docs, Error, Response, Result, StatusCode, Validate};
-use serde::{Deserialize, Serialize};
+use goichi::{App, Context, Docs, Error, Input, Result, Validate};
+use serde::Serialize;
 
 const SECRET: &str = "change-me-to-32-or-more-random-bytes!";
 
@@ -14,35 +14,40 @@ struct User {
     name: String,
 }
 
+#[derive(Input, Validate)]
+struct UserId {
+    /// The user's ID.
+    #[input(path)]
+    id: u64,
+}
+
 /// What a client sends to create a user.
-#[derive(Deserialize, JsonSchema, Validate)]
+#[derive(Input, Validate)]
 struct NewUser {
     /// The display name, 1 to 50 characters.
     #[validate(required, max = 50)]
     name: String,
 }
 
-async fn get_user(c: Context) -> Result<Response> {
-    let id: u64 = c
-        .param("id")
-        .and_then(|id| id.parse().ok())
-        .ok_or_else(|| Error::bad_request("id must be a number"))?;
-    c.json(&User {
-        id,
+async fn get_user(_: Context, input: UserId) -> Result<User> {
+    if input.id == 0 {
+        return Err(Error::not_found("user"));
+    }
+    Ok(User {
+        id: input.id,
         name: "ichi".into(),
     })
 }
 
-async fn create_user(mut c: Context) -> Result<Response> {
-    let new: NewUser = c.bind().await?;
-    c.status(StatusCode::CREATED).json(&User {
+async fn create_user(_: Context, new: NewUser) -> Result<User> {
+    Ok(User {
         id: 2,
         name: new.name,
     })
 }
 
-async fn health(c: Context) -> Result<Response> {
-    c.text("ok")
+async fn health(_: Context, (): ()) -> Result<&'static str> {
+    Ok("ok")
 }
 
 #[tokio::main]
@@ -57,18 +62,17 @@ async fn main() -> std::io::Result<()> {
 
     let mut users = app.group("/users");
     users
-        .get("/:id", get_user)
+        .get_typed("/:id", get_user)
         .summary("Get a user")
-        .tags(["users"])
-        .response::<User>();
+        .tags(["users"]);
     users
-        .post("/", create_user)
+        .post_typed("/", create_user)
         .summary("Create a user")
-        .tags(["users"])
-        .request::<NewUser>()
-        .response_at::<User>(StatusCode::CREATED);
+        .tags(["users"]);
 
-    app.get("/health", health).no_auth().summary("Health check");
+    app.get_typed("/health", health)
+        .no_auth()
+        .summary("Health check");
 
     app.listen(":3000").await
 }

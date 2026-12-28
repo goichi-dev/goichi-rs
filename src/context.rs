@@ -242,32 +242,45 @@ impl Context {
     /// repeated field, and a field that may be left out needs `Option` or `#[serde(default)]`: a browser sends nothing for a box
     /// that is not ticked. Files are not read into `T`; get them with `form_file`.
     pub async fn bind<T: DeserializeOwned + Validate>(&mut self) -> Result<T> {
-        let is_form = self
-            .header(CONTENT_TYPE.as_str())
-            .is_some_and(crate::upload::is_form);
-        let value: T = if is_form {
-            let form = self.form().await?;
-            crate::values::read(form.pairs().map(|(k, v)| (k.into(), v.into())))?
-        } else {
-            self.bind_json().await?
-        };
+        let value: T = self.read_body().await?;
         value.validate()?;
         Ok(value)
     }
 
+    /// Whether the body is a form by its content type.
+    pub(crate) fn has_form(&self) -> bool {
+        self.header(CONTENT_TYPE.as_str())
+            .is_some_and(crate::upload::is_form)
+    }
+
+    /// Reads a form or JSON, without checking rules.
+    pub(crate) async fn read_body<T: DeserializeOwned>(&mut self) -> Result<T> {
+        if self.has_form() {
+            let form = self.form().await?;
+            crate::values::read(form.pairs().map(|(k, v)| (k.into(), v.into())))
+        } else {
+            self.bind_json().await
+        }
+    }
+
     /// Reads the query string into `T` and checks its rules, as `bind` does for a form.
     pub fn bind_query<T: DeserializeOwned + Validate>(&self) -> Result<T> {
+        let value: T = self.read_query()?;
+        value.validate()?;
+        Ok(value)
+    }
+
+    /// Reads the query string, without checking rules.
+    pub(crate) fn read_query<T: DeserializeOwned>(&self) -> Result<T> {
         let query = self.parts.uri.query().unwrap_or("");
         let pairs = query.split('&').filter(|pair| !pair.is_empty());
         if pairs.clone().count() > MAX_FIELDS {
             return Err(Error::bad_request("too many query parameters"));
         }
-        let value: T = crate::values::read(pairs.map(|pair| {
+        crate::values::read(pairs.map(|pair| {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             (decode_form(key).into(), decode_form(value).into())
-        }))?;
-        value.validate()?;
-        Ok(value)
+        }))
     }
 
     /// The submitted form, read from the body: `multipart/form-data` or
@@ -375,6 +388,10 @@ impl Reply {
     /// Finishes the response with a plain-text body.
     pub fn text(self, body: impl Into<String>) -> Result<Response> {
         Ok(with_body(self.final_status()?, TEXT, body.into().into()))
+    }
+
+    pub(crate) fn empty(self) -> Result<Response> {
+        Ok(empty(self.final_status()?))
     }
 
     /// Finishes the response with any body and content type, including a

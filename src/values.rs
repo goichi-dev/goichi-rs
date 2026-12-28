@@ -18,6 +18,20 @@ type Read<T> = std::result::Result<T, Fault>;
 pub(crate) fn read<'a, T: DeserializeOwned>(
     pairs: impl Iterator<Item = (Text<'a>, Text<'a>)>,
 ) -> Result<T> {
+    read_values(pairs, false)
+}
+
+/// Reads headers into `T`: a list takes the elements of every line, which are separated by commas.
+pub(crate) fn read_headers<'a, T: DeserializeOwned>(
+    pairs: impl Iterator<Item = (Text<'a>, Text<'a>)>,
+) -> Result<T> {
+    read_values(pairs, true)
+}
+
+fn read_values<'a, T: DeserializeOwned>(
+    pairs: impl Iterator<Item = (Text<'a>, Text<'a>)>,
+    commas: bool,
+) -> Result<T> {
     let mut fields: Vec<Values<'a>> = Vec::new();
     let mut seen: BTreeMap<Text<'a>, usize> = BTreeMap::new();
     for (name, value) in pairs {
@@ -28,6 +42,7 @@ pub(crate) fn read<'a, T: DeserializeOwned>(
             fields.push(Values {
                 name,
                 values: vec![value],
+                commas,
             });
         }
     }
@@ -63,6 +78,7 @@ struct One<'a>(Text<'a>);
 struct Values<'a> {
     name: Text<'a>,
     values: Vec<Text<'a>>,
+    commas: bool,
 }
 
 impl<'a> Values<'a> {
@@ -74,6 +90,16 @@ impl<'a> Values<'a> {
             Fault(format!("invalid value for field {}", self.name))
         })
     }
+}
+
+fn elements<'a>(lines: &[Text<'a>]) -> Vec<Text<'a>> {
+    lines
+        .iter()
+        .flat_map(|line| line.split(','))
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(|item| Cow::Owned(item.to_owned()))
+        .collect()
 }
 
 fn first(values: Vec<Text<'_>>) -> One<'_> {
@@ -190,7 +216,11 @@ impl<'de> de::Deserializer<'de> for Values<'de> {
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Read<V::Value> {
-        self.named(|values| {
+        let commas = self.commas;
+        self.named(|mut values| {
+            if commas {
+                values = elements(&values);
+            }
             let mut items = SeqDeserializer::new(values.into_iter().map(One));
             let value = visitor.visit_seq(&mut items)?;
             items.end()?;

@@ -302,6 +302,7 @@ fn answers_as_a_server(s: &Servers) {
     );
     same(s, "DELETE", "/", b"", &[]);
     same(s, "OPTIONS", "/order", b"", &[]);
+    typed(s);
     let preflight = [
         "Origin: https://site.test",
         "Access-Control-Request-Method: GET",
@@ -322,6 +323,7 @@ fn answers_as_a_server(s: &Servers) {
         ("/order", b"item=tea&count=x", &[FORM]),
         ("/order", b"{bad", &[JSON]),
         ("/order", b"", &[JSON]),
+        ("/typed", b"", &[]),
         ("/any", &deep(100), &[JSON]),
         ("/any", &deep(5000), &[JSON]),
         ("/any", &deep(30_000), &[JSON]),
@@ -343,6 +345,45 @@ fn answers_as_a_server(s: &Servers) {
     for (target, body, headers) in posts {
         same(s, "POST", target, body, headers);
     }
+}
+
+fn typed(s: &Servers) {
+    let tenant = "X-Tenant: a";
+    let good: &[u8] = br#"{"item":"tea","count":2}"#;
+    let puts: &[(&str, &[u8], &[&str])] = &[
+        ("/typed/7?tag=a&tag=b%20c", good, &[JSON, tenant]),
+        ("/typed/7", b"item=t%20a&count=2", &[FORM, tenant]),
+        (
+            "/typed/7",
+            br#"{"item":"tea","id":9,"x_tenant":"b"}"#,
+            &[JSON, tenant],
+        ),
+        ("/typed/7", br#"{"item":"tea","x_tenant":"b"}"#, &[JSON]),
+        ("/typed/x", good, &[JSON, tenant]),
+        ("/typed/7", br#"{"item":"","count":100}"#, &[JSON, tenant]),
+        ("/typed/7", b"{", &[JSON, tenant]),
+        ("/typed/7", b"", &[JSON, tenant]),
+    ];
+    for (target, body, headers) in puts {
+        same(s, "PUT", target, body, headers);
+    }
+    let ok = send(s.worker, "PUT", "/typed/7", good, &[JSON, tenant]);
+    check!(ok.code == 200, "typed: {} {}", ok.code, ok.text());
+    same(s, "GET", "/typed", b"", &[]);
+    same(s, "DELETE", "/typed", b"", &[]);
+    same(s, "GET", "/reference", b"", &[]);
+    let [native, worker] = [s.native, s.worker].map(|addr| {
+        let spec = get(addr, "/reference/openapi.json", &[]);
+        let mut spec: serde_json::Value = serde_json::from_slice(&spec.body).unwrap_or_default();
+        if let Some(paths) = spec["paths"].as_object_mut() {
+            paths.retain(|path, _| !path.starts_with("/worker"));
+        }
+        spec
+    });
+    check!(
+        native == worker && native["paths"]["/typed/{id}"]["put"].is_object(),
+        "the API reference of a Worker is another one"
+    );
 }
 
 fn same(s: &Servers, method: &str, target: &str, body: &[u8], headers: &[&str]) {

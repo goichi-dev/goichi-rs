@@ -59,6 +59,7 @@ mod cookie;
 #[cfg(all(feature = "d1", any(target_family = "wasm", test)))]
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 pub mod d1;
+mod describe;
 mod docs;
 mod error;
 mod file;
@@ -70,6 +71,7 @@ pub mod fuzzing;
 mod graphql;
 #[cfg(feature = "httpclient")]
 pub mod httpclient;
+mod input;
 pub mod middleware;
 mod mount;
 #[cfg(feature = "mqtt")]
@@ -103,15 +105,24 @@ pub use context::{Context, Reply};
 pub use cookie::{Cookie, SameSite};
 pub use docs::Docs;
 pub use error::{Error, Result};
-pub use goichi_macros::Validate;
+pub use goichi_macros::{Input, Validate};
 pub use http;
 pub use hyper::{Method, StatusCode};
+pub use input::{Answer, Input, Output};
 #[cfg(feature = "mcp")]
 pub use rmcp;
 pub use route::{Route, RouteInfo};
 pub use schemars;
 pub use stop::Stopper;
 pub use validate::Validate;
+
+/// What the derive macros call. Not part of the API.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::describe::{Describe, Describer, Fact, Facts, InputDocs, NoFacts, Part, Type};
+    pub use crate::input::{body, header, path, query};
+    pub use serde;
+}
 
 /// An HTTP response.
 pub type Response = hyper::Response<Body>;

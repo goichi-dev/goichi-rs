@@ -18,6 +18,11 @@ While the version is `0.0.x`, any release may contain breaking changes.
   `Context::bind_query` does the same for the query string. The rules and their
   messages are those of goichi in Go; a rule that does not exist or does not fit its field does not compile. The
   derive macro comes from the new crate `goichi-macros`. See `goichi::validate`.
+- **Typed handlers**: `App::get_typed`, `post_typed` and the like add a handler that takes a struct and returns its answer,
+  `async fn(Context, ChangeOrder) -> Result<Order>`. `#[derive(Input)]` marks the fields that come from the path, the query
+  or a header, the others come from the body, and all of them are checked before the handler runs. `Answer` sets a status,
+  headers and cookies. The API reference shows parameters, body and answers without a word more, and the
+  rules of `Validate` in them, such as `maxLength`. What no request could fill panics when the route is added.
 - `Csrf` refuses requests that change something and come from another site, `KeyAuth` asks for an API key and
   `BasicAuth` for a user name and password, as the middleware of goichi in Go.
 - `App::on_error` writes the answer to every error, `App::not_found` and `App::method_not_allowed` those to an unknown
@@ -52,6 +57,7 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Fixed
 
+- The API reference calls an unnamed catch-all `wildcard`; its path was `/files/{}`, which is not valid.
 - `httpclient` sends `Content-Length: 0` with a `POST`, `PUT` or `PATCH` that has no body. Some servers answered `411`
   without it.
 

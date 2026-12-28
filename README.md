@@ -95,6 +95,9 @@ already trusts. goichi-rs adds the layer on top.
   10 000 connections at once.
 - WebSocket routes (`app.ws`) that go through the same middleware as REST, so
   one `Jwt` protects both; browsers can pass the token as a query parameter.
+- Typed handlers (`app.post_typed`): a struct says what comes from the path, the query,
+  the headers and the body, it is checked before the handler runs, and the
+  API reference is written from it.
 - API reference generated from the routes: an OpenAPI 3 document at
   `/docs/openapi.json` and a page at `/docs` (Scalar, or Swagger UI).
 
@@ -185,6 +188,63 @@ $ curl -X DELETE localhost:3000/hello/x
 $ curl localhost:3000/boom
 {"error":"internal server error"}                       # 500, and the server keeps serving
 ```
+
+### Typed handlers
+
+For an API that takes and returns JSON, let the handler say what it needs. goichi reads it from the request and checks it, so
+the handler gets values that are right, and the API reference shows them:
+
+```rust
+use goichi::schemars::JsonSchema;
+use goichi::{App, Context, Error, Input, Result, Validate};
+
+/// What a client sends to change an order.
+#[derive(Input, Validate)]
+struct ChangeOrder {
+    #[input(path)]
+    id: u64,
+    #[input(query)]
+    notify: Option<bool>,
+    #[input(header = "X-Tenant")]
+    tenant: String,
+    #[validate(gte = 1, lte = 99)]
+    quantity: i64,
+}
+
+#[derive(serde::Serialize, JsonSchema)]
+struct Order {
+    id: u64,
+    quantity: i64,
+}
+
+async fn change(_: Context, input: ChangeOrder) -> Result<Order> {
+    if input.id == 0 {
+        return Err(Error::not_found("order"));
+    }
+    Ok(Order {
+        id: input.id,
+        quantity: input.quantity,
+    })
+}
+
+app.put_typed("/orders/:id", change);
+```
+
+A field without `input` comes from the body, JSON or a form, and a field is read from its place only: an `id` in the body never
+reaches `id` above. A value that is missing or does not fit gets `400`, one that breaks a rule `422`. `Option` and `#[serde(default)]` make
+a field optional. A handler that reads nothing takes `()`.
+
+| returned | answer |
+|---|---|
+| a type with `Serialize` and `JsonSchema` | JSON, `201` for `POST` and `200` otherwise |
+| `String`, `&'static str` | `text/plain` |
+| `Vec<u8>` | `application/octet-stream` |
+| `()` | `204` without a body |
+| `Answer<T>` | as `T`, with a status, headers and cookies of its own |
+
+Files, streams, redirects and WebSockets stay with the handlers that return a `Response`; both kinds go together in one app and
+under the same middleware. The derive macro of `JsonSchema` needs the crate `schemars` 1 in `Cargo.toml`, or `#[schemars(crate = "goichi::schemars")]` on
+the struct. The full program is [`examples/docs.rs`](examples/docs.rs).
 
 ### Your own answers to errors
 
