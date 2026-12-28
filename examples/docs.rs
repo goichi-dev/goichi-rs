@@ -1,6 +1,6 @@
 use goichi::middleware::Jwt;
 use goichi::schemars::JsonSchema;
-use goichi::{App, Context, Docs, Error, Response, Result, StatusCode};
+use goichi::{App, Context, Docs, Error, Response, Result, StatusCode, Validate};
 use serde::{Deserialize, Serialize};
 
 const SECRET: &str = "change-me-to-32-or-more-random-bytes!";
@@ -15,9 +15,10 @@ struct User {
 }
 
 /// What a client sends to create a user.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema, Validate)]
 struct NewUser {
     /// The display name, 1 to 50 characters.
+    #[validate(required, max = 50)]
     name: String,
 }
 
@@ -33,7 +34,7 @@ async fn get_user(c: Context) -> Result<Response> {
 }
 
 async fn create_user(mut c: Context) -> Result<Response> {
-    let new: NewUser = c.bind_json().await?;
+    let new: NewUser = c.bind().await?;
     c.status(StatusCode::CREATED).json(&User {
         id: 2,
         name: new.name,

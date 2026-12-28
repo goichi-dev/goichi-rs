@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "goichi-redis"]
+members = [".", "goichi-macros", "goichi-redis"]
 exclude = ["fuzz", "worker-test"]
 
 [package]
@@ -13,7 +13,7 @@ repository = "https://github.com/goichi-dev/goichi-rs"
 readme = "README.md"
 keywords = ["web", "framework", "http", "hyper", "api"]
 categories = ["web-programming::http-server", "network-programming"]
-exclude = [".github/", ".claude/", "osv-scanner.toml", "fuzz/", "goichi-redis/", "worker-test/"]
+exclude = [".github/", ".claude/", "osv-scanner.toml", "fuzz/", "goichi-macros/", "goichi-redis/", "worker-test/"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
@@ -25,6 +25,7 @@ bytes = "1.12.2"
 connectrpc = { version = "0.10.0", default-features = false, features = ["gzip", "json"], optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 getrandom = "0.4.3"
+goichi-macros = { version = "0.0.1", path = "goichi-macros" }
 hmac = "0.13.0"
 http = "1.6.0"
 http-body = "1.1.0"

@@ -258,6 +258,7 @@ fn answers_as_a_server(s: &Servers) {
         ("/order", br#"{"item":"tea","count":2}"#, &[JSON]),
         ("/order", br#"{"item":"tea","count":"two"}"#, &[JSON]),
         ("/order", br#"{"count":99}"#, &[JSON]),
+        ("/order", br#"{"item":"","count":100}"#, &[JSON]),
         ("/order", b"{bad", &[JSON]),
         ("/order", b"", &[JSON]),
         ("/any", &deep(100), &[JSON]),

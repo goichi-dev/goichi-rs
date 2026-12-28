@@ -12,7 +12,9 @@ use goichi::middleware::{
     AllowedHosts, Cache, Cors, Idempotency, Jwt, RateLimit, RequestId, Timeout, Webhook,
 };
 use goichi::session::{self, MemoryStore, Sessions};
-use goichi::{App, Body, Config, Context, Cookie, Error, Next, Response, Result, StatusCode};
+use goichi::{
+    App, Body, Config, Context, Cookie, Error, Next, Response, Result, StatusCode, Validate,
+};
 use http_body::Frame;
 use http_body_util::StreamBody;
 use serde::{Deserialize, Serialize};
@@ -24,9 +26,11 @@ pub const BIG: usize = 3 << 20;
 
 static BIG_FILE: &[u8] = &[b'g'; BIG];
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Validate)]
 struct Order {
+    #[validate(required, max = 10)]
     item: String,
+    #[validate(gte = 1, lte = 99)]
     count: i64,
 }
 
@@ -124,7 +128,7 @@ pub fn app() -> App {
         })
         .get("/empty", |c: Context| async move { c.no_content() })
         .post("/order", |mut c: Context| async move {
-            let order: Order = c.bind_json().await?;
+            let order: Order = c.bind().await?;
             c.status(StatusCode::CREATED).json(&order)
         })
         .post("/any", |mut c: Context| async move {

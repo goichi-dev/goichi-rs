@@ -1,0 +1,19 @@
+[package]
+name = "goichi-macros"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.89"
+description = "The derive macro Validate of the web framework goichi"
+license = "MIT"
+repository = "https://github.com/goichi-dev/goichi-rs"
+readme = "README.md"
+keywords = ["goichi", "validation", "derive"]
+categories = ["web-programming"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "3.0.10", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }

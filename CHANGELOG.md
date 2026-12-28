@@ -13,6 +13,10 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - **An app runs as a Cloudflare Worker**, compiled to WebAssembly, with the new feature `workers`:
   `App::into_worker` and `workers::Worker`. Routes, middleware, sessions, streams and GraphQL answer
   as they do on a server; what needs a socket does not compile there. See `docs/workers.md`.
+- **Request checks**: `#[derive(Validate)]` with rules on the fields, such as `#[validate(required, max = 100)]`, and
+  `Context::bind`, which reads a JSON body and answers one that breaks a rule with `422`. The rules and their
+  messages are those of goichi in Go; a rule that does not exist or does not fit its field does not compile. The
+  derive macro comes from the new crate `goichi-macros`. See `goichi::validate`.
 - `Inbound` names the type of a request body, for the `tower` services behind `App::mount`.
 
 ## [0.0.18] - 2026-12-27
