@@ -10,8 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use hyper::header::{ACCEPT_ENCODING, COOKIE, HeaderMap, HeaderValue};
+use hyper::header::{ACCEPT_ENCODING, AUTHORIZATION, COOKIE, HeaderMap, HeaderValue};
 use hyper::{Method, Uri};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -21,7 +23,9 @@ use crate::app::{Server, serve_connection};
 use crate::context::decode_form;
 use crate::file::{ByteRange, attachment, clean_name, parse_range};
 use crate::forwarded::{Cidr, canonical, client_ip};
-use crate::middleware::{AllowedHosts, Csrf, Jwt, cache, compress, idempotency};
+use crate::middleware::{
+    AllowedHosts, BasicAuth, Csrf, Jwt, KeyAuth, cache, compress, idempotency,
+};
 use crate::path::normalize;
 use crate::redirect::{check_external_url, check_local_path};
 use crate::router::{Router, decode};
@@ -301,6 +305,40 @@ pub fn hosts(data: &[u8], resolve: Resolve) {
     }
 }
 
+/// Only the one API key and the one pair of user name and password get in.
+pub fn auth(data: &[u8]) {
+    const KEY: &str = "k3y";
+    const PAIR: &str = "user:pa:ss";
+    let basic = BasicAuth::new([("user", "pa:ss"), ("open", "")]);
+    let user = |value: &[u8]| {
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, HeaderValue::from_bytes(value).ok()?);
+        basic.user(&headers)
+    };
+    let pair = STANDARD.encode(data);
+    let expected = (data == PAIR.as_bytes()).then(|| "user".to_owned());
+    assert_eq!(
+        user(format!("Basic {pair}").as_bytes()),
+        expected,
+        "a wrong user name or password got in, or the right one did not"
+    );
+    let Ok(value) = HeaderValue::from_bytes(data) else {
+        return;
+    };
+    let right = data.split_at_checked(6).is_some_and(|(scheme, sent)| {
+        scheme.eq_ignore_ascii_case(b"basic ")
+            && sent.trim_ascii() == STANDARD.encode(PAIR).as_bytes()
+    });
+    assert_eq!(user(data).is_some(), right, "a header that is not the one");
+    let mut headers = HeaderMap::new();
+    headers.insert("x-api-key", value);
+    assert_eq!(
+        KeyAuth::new(["", KEY]).accepts(&headers),
+        data == KEY.as_bytes(),
+        "a wrong key got in, or the right one did not"
+    );
+}
+
 /// Request headers never break a reader, and a client that is not a trusted
 /// proxy cannot choose its address.
 pub fn headers(data: &[u8]) {
@@ -472,6 +510,11 @@ mod tests {
         b"POST /open?a=1 HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n3\r\na=b\r\n0\r\n\r\n",
         b"POST /open HTTP/1.1\r\nHost: x\r\nContent-Length: 58\r\nContent-Type: multipart/form-data; boundary=B\r\nCookie: a=\"1\r\n\r\n--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--B--\r\n",
         b"n=1&n=2&b=true&%6e=-9&a+b=%E0%B8%81&=&c&n=",
+        b"k3y",
+        b"user:pa:ss",
+        b"open:",
+        b"x:goichi-basicauth-no-such-user",
+        b"Basic dXNlcjpwYTpzcw==",
         b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0",
     ];
 
@@ -555,6 +598,11 @@ mod tests {
     #[test]
     fn hosts_hold() {
         run(|data| hosts(data, resolve));
+    }
+
+    #[test]
+    fn only_the_right_secret_gets_in() {
+        run(auth);
     }
 
     #[test]

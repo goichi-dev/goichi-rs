@@ -4,7 +4,7 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hyper::StatusCode;
-use hyper::header::{AUTHORIZATION, HeaderValue, WWW_AUTHENTICATE};
+use hyper::header::{AUTHORIZATION, HeaderMap, HeaderValue, WWW_AUTHENTICATE};
 
 use super::Private;
 use super::secret::Secret;
@@ -94,8 +94,8 @@ impl BasicAuth {
         self
     }
 
-    fn user(&self, c: &Context) -> Option<String> {
-        let sent = c.headers().get(AUTHORIZATION)?.as_bytes();
+    pub(crate) fn user(&self, headers: &HeaderMap) -> Option<String> {
+        let sent = headers.get(AUTHORIZATION)?.as_bytes();
         let (scheme, sent) = sent.split_at_checked(6)?;
         if !scheme.eq_ignore_ascii_case(b"basic ") {
             return None;
@@ -121,7 +121,7 @@ fn challenge(realm: &str) -> HeaderValue {
 
 impl Middleware for BasicAuth {
     fn call(&self, mut c: Context, next: Next) -> BoxFuture<Result<Response>> {
-        let user = self.user(&c);
+        let user = self.user(c.headers());
         let challenge = self.challenge.clone();
         Box::pin(async move {
             let Some(user) = user else {

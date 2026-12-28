@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use hyper::StatusCode;
-use hyper::header::HeaderName;
+use hyper::header::{HeaderMap, HeaderName};
 
 use super::Private;
 use super::secret::Secret;
@@ -80,8 +80,8 @@ impl KeyAuth {
         self
     }
 
-    fn accepts(&self, c: &Context) -> bool {
-        let sent = c.headers().get(&self.header).map(|v| v.as_bytes());
+    pub(crate) fn accepts(&self, headers: &HeaderMap) -> bool {
+        let sent = headers.get(&self.header).map(|v| v.as_bytes());
         let Some(key) = sent.and_then(|v| std::str::from_utf8(v).ok()) else {
             return false;
         };
@@ -100,7 +100,7 @@ impl KeyAuth {
 
 impl Middleware for KeyAuth {
     fn call(&self, mut c: Context, next: Next) -> BoxFuture<Result<Response>> {
-        let accepted = self.accepts(&c);
+        let accepted = self.accepts(c.headers());
         Box::pin(async move {
             if !accepted {
                 return Ok(json_error(
