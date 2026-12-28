@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -70,7 +71,12 @@ impl Claims {
 pub struct Jwt {
     key: Arc<[u8]>,
     algorithm: Algorithm,
+    header: Option<Arc<str>>,
     query: Option<Arc<str>>,
+    cookie: Option<Arc<str>>,
+    issuer: Option<Arc<str>>,
+    audience: Option<Arc<str>>,
+    leeway: Duration,
 }
 
 impl std::fmt::Debug for Jwt {
@@ -96,7 +102,12 @@ impl Jwt {
         Self {
             key: key.into(),
             algorithm: Algorithm::HS256,
+            header: None,
             query: None,
+            cookie: None,
+            issuer: None,
+            audience: None,
+            leeway: Duration::ZERO,
         }
     }
 
@@ -106,6 +117,47 @@ impl Jwt {
     /// example `wss://host/chat?token=...`.
     pub fn query_param(mut self, name: impl Into<String>) -> Self {
         self.query = Some(name.into().into());
+        self
+    }
+
+    /// Reads the token from the header `name` in place of `Authorization`, with or without
+    /// `Bearer` in front.
+    pub fn header(mut self, name: impl Into<String>) -> Self {
+        self.header = Some(name.into().into());
+        self
+    }
+
+    /// Also accepts the token from the cookie `name` when no header has one. A browser sends
+    /// cookies with requests that other sites start, so add `Csrf`.
+    pub fn cookie(mut self, name: impl Into<String>) -> Self {
+        self.cookie = Some(name.into().into());
+        self
+    }
+
+    /// Accepts only tokens whose `iss` claim is `issuer`.
+    ///
+    /// # Panics
+    ///
+    /// When `issuer` is empty, as from an environment variable that is not set.
+    pub fn issuer(mut self, issuer: impl Into<String>) -> Self {
+        self.issuer = Some(named("issuer", issuer.into()));
+        self
+    }
+
+    /// Accepts only tokens with `audience` among their `aud` claim. Set it when several
+    /// applications share the secret: without it a token for one is good for all.
+    ///
+    /// # Panics
+    ///
+    /// When `audience` is empty, as from an environment variable that is not set.
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(named("audience", audience.into()));
+        self
+    }
+
+    /// Allows `exp` and `nbf` to be off by this much, for a clock that differs from this server's.
+    pub fn leeway(mut self, leeway: Duration) -> Self {
+        self.leeway = leeway;
         self
     }
 
@@ -164,16 +216,46 @@ impl Jwt {
             .get("exp")
             .and_then(Value::as_f64)
             .ok_or_else(invalid)?;
-        if now >= exp {
+        let leeway = self.leeway.as_secs_f64();
+        if now >= exp + leeway {
             return Err(Error::new(StatusCode::UNAUTHORIZED, "token expired"));
         }
         if let Some(nbf) = claims.get("nbf") {
             match nbf.as_f64() {
-                Some(nbf) if now >= nbf => {}
+                Some(nbf) if now + leeway >= nbf => {}
                 _ => return Err(invalid()),
             }
         }
+        if let Some(issuer) = self.issuer.as_deref()
+            && claims.get("iss").and_then(Value::as_str) != Some(issuer)
+        {
+            return Err(invalid());
+        }
+        if let Some(audience) = self.audience.as_deref()
+            && !meant_for(claims.get("aud"), audience)
+        {
+            return Err(invalid());
+        }
         Ok(Claims(claims))
+    }
+
+    fn token(&self, c: &Context) -> Option<String> {
+        let bearer = |v: &str| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+                .map(|t| t.trim().to_owned())
+        };
+        let sent = match self.header.as_deref() {
+            Some(name) => c
+                .header(name)
+                .map(|v| bearer(v).unwrap_or_else(|| v.trim().to_owned())),
+            None => c.header(AUTHORIZATION.as_str()).and_then(bearer),
+        };
+        sent.or_else(|| self.query.as_deref().and_then(|name| c.query(name)))
+            .or_else(|| {
+                let name = self.cookie.as_deref()?;
+                c.cookie(name).map(|v| v.to_string())
+            })
     }
 
     fn mac(&self, input: &[u8]) -> Vec<u8> {
@@ -209,6 +291,19 @@ impl Jwt {
     }
 }
 
+fn named(what: &str, value: String) -> Arc<str> {
+    assert!(!value.is_empty(), "Jwt: the {what} is empty");
+    value.into()
+}
+
+fn meant_for(aud: Option<&Value>, audience: &str) -> bool {
+    match aud {
+        Some(Value::String(one)) => one == audience,
+        Some(Value::Array(all)) => all.iter().any(|one| one.as_str() == Some(audience)),
+        _ => false,
+    }
+}
+
 fn decode_json(part: &str) -> Option<Map<String, Value>> {
     let bytes = URL_SAFE_NO_PAD.decode(part).ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -236,14 +331,7 @@ impl Middleware for Jwt {
                 return Ok(next.run(c).await);
             }
 
-            let token = c
-                .header(AUTHORIZATION.as_str())
-                .and_then(|v| {
-                    v.strip_prefix("Bearer ")
-                        .or_else(|| v.strip_prefix("bearer "))
-                })
-                .map(|t| t.trim().to_owned())
-                .or_else(|| jwt.query.as_deref().and_then(|name| c.query(name)));
+            let token = jwt.token(&c);
             let Some(token) = token else {
                 let preflight = c.method() == Method::OPTIONS
                     && c.headers().contains_key("access-control-request-method");
@@ -360,6 +448,48 @@ mod tests {
         for token in ["", "a", "a.b", "a.b.c.d", "!!.!!.!!"] {
             assert!(jwt().verify(token).is_err(), "{token}");
         }
+    }
+
+    #[test]
+    fn checks_issuer_audience_and_leeway() {
+        let t = now();
+        let sign = |claims: Value| jwt().sign(&claims).unwrap();
+        let strict = jwt().issuer("https://id.test").audience("shop");
+        for (iss, aud, good) in [
+            (json!("https://id.test"), json!("shop"), true),
+            (json!("https://id.test"), json!(["bank", "shop"]), true),
+            (json!("https://id.test"), json!("bank"), false),
+            (json!("https://id.test"), json!(["bank"]), false),
+            (json!("https://id.test"), json!([]), false),
+            (json!("https://id.test"), json!([["shop"]]), false),
+            (json!("https://id.test"), json!({"shop": 1}), false),
+            (json!("https://id.test"), Value::Null, false),
+            (json!("https://id.test/"), json!("shop"), false),
+            (json!(["https://id.test"]), json!("shop"), false),
+            (Value::Null, json!("shop"), false),
+        ] {
+            let token = sign(json!({ "exp": t + 60.0, "iss": iss, "aud": aud }));
+            assert_eq!(strict.verify(&token).is_ok(), good, "{iss} {aud}");
+            assert!(jwt().verify(&token).is_ok());
+        }
+        assert!(strict.verify(&sign(json!({ "exp": t + 60.0 }))).is_err());
+        let lenient = jwt().leeway(Duration::from_secs(30));
+        for (claims, good) in [
+            (json!({ "exp": t - 20.0 }), true),
+            (json!({ "exp": t - 40.0 }), false),
+            (json!({ "exp": t + 60.0, "nbf": t + 20.0 }), true),
+            (json!({ "exp": t + 60.0, "nbf": t + 40.0 }), false),
+        ] {
+            let token = sign(claims.clone());
+            assert_eq!(lenient.verify(&token).is_ok(), good, "{claims}");
+            assert!(jwt().verify(&token).is_err());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the audience is empty")]
+    fn empty_audience_panics() {
+        jwt().audience("");
     }
 
     #[test]
