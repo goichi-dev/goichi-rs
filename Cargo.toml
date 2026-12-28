@@ -13,7 +13,7 @@ repository = "https://github.com/goichi-dev/goichi-rs"
 readme = "README.md"
 keywords = ["web", "framework", "http", "hyper", "api"]
 categories = ["web-programming::http-server", "network-programming"]
-exclude = [".github/", ".claude/", "fuzz/", "goichi-redis/", "worker-test/"]
+exclude = [".github/", ".claude/", "osv-scanner.toml", "fuzz/", "goichi-redis/", "worker-test/"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
