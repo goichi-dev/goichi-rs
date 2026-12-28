@@ -16,6 +16,7 @@ mod jwt;
 mod kept;
 mod key_auth;
 mod logger;
+mod prometheus;
 mod ratelimit;
 mod request_id;
 mod secret;
@@ -36,6 +37,7 @@ pub use idempotency::{Idempotency, IdempotencyStore, Reserved};
 pub use jwt::{Algorithm, Claims, Jwt};
 pub use key_auth::KeyAuth;
 pub use logger::{LogRecord, Logger};
+pub use prometheus::Prometheus;
 pub use ratelimit::{RateLimit, RateLimitStore};
 #[cfg(target_family = "wasm")]
 pub(crate) use ratelimit::{group, too_many};
