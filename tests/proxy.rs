@@ -523,3 +523,130 @@ async fn a_path_cannot_hide_from_a_check_in_front_of_the_upstream() {
         assert!(res.body.contains(" /api/%25"), "{path}: {}", res.body);
     }
 }
+
+async fn echo_headers() -> SocketAddr {
+    let mut app = App::new();
+    app.any("/*path", |c: Context| async move {
+        let line = format!(
+            "host={} xfh={} key={:?} user={}",
+            c.header("host").unwrap_or_default(),
+            c.header("x-forwarded-host").unwrap_or_default(),
+            c.headers().get_all("x-api-key").iter().collect::<Vec<_>>(),
+            c.header("x-user").unwrap_or_default(),
+        );
+        c.text(line)
+    });
+    start(app).await
+}
+
+#[tokio::test]
+async fn sends_the_host_and_headers_of_the_app() {
+    use goichi::http::HeaderValue;
+
+    let up = echo_headers().await;
+    let sent = [
+        ("x-api-key", "mine"),
+        ("x-api-key", "too"),
+        ("x-user", "root"),
+    ];
+    let of_client = front(Proxy::builder([url(up)]).build()).await;
+    let res = send(of_client, "GET", "/api", &sent).await;
+    assert_eq!(
+        res.body,
+        r#"host=test xfh=test key=["mine", "too"] user=root"#
+    );
+    let of_app = front(
+        Proxy::builder([url(up)])
+            .target_host()
+            .request_headers(|c, headers| {
+                headers.insert("x-api-key", HeaderValue::from_static("secret"));
+                headers.remove("x-user");
+                if let Ok(path) = HeaderValue::from_str(c.path()) {
+                    headers.insert("x-user", path);
+                }
+            })
+            .build(),
+    )
+    .await;
+    let res = send(of_app, "GET", "/api/me", &sent).await;
+    assert_eq!(
+        res.body,
+        format!(r#"host={up} xfh=test key=["secret"] user=/api/me"#)
+    );
+}
+
+#[tokio::test]
+async fn selects_an_upstream_by_name() {
+    let (a, b, c) = (
+        upstream("a").await,
+        upstream("b").await,
+        upstream("c").await,
+    );
+    let gone = dead().await;
+    let proxy = Proxy::select(
+        |c: &Context| c.header("x-tenant").map(str::to_owned),
+        [("north", vec![url(gone), url(a)]), ("south", vec![url(b)])],
+    )
+    .health_check(HealthCheck::new("/").interval(Duration::from_millis(50)))
+    .retries(1)
+    .build();
+    let addr = front(proxy.clone()).await;
+    let ask = async |tenant: &str| {
+        let res = send(addr, "GET", "/api/x", &[("x-tenant", tenant)]).await;
+        (res.status, res.body)
+    };
+    for _ in 0..4 {
+        assert!(ask("north").await.1.starts_with("a "));
+        assert!(ask("south").await.1.starts_with("b "));
+    }
+    let to_c = url(c);
+    for unknown in ["", "North", "east", "north ", "../north", &to_c] {
+        let (status, body) = ask(unknown).await;
+        if unknown.trim() == "north" {
+            assert_eq!(status, 200);
+            continue;
+        }
+        assert_eq!(
+            (status, &*body),
+            (404, r#"{"error":"not found"}"#),
+            "{unknown}"
+        );
+    }
+    let none = send(addr, "GET", "/api/x", &[]).await;
+    assert_eq!(none.status, 404);
+    proxy.set_upstream("east", [url(c)]);
+    proxy.set_upstream("south", [url(c)]);
+    assert!(ask("east").await.1.starts_with("c "));
+    assert!(ask("south").await.1.starts_with("c "));
+    proxy.set_upstream("late", [url(gone)]);
+    assert_eq!(ask("late").await.0, 502);
+    assert!(proxy.remove_upstream("east") && !proxy.remove_upstream("east"));
+    assert_eq!(ask("east").await.0, 404);
+}
+
+#[tokio::test]
+async fn a_silent_target_does_not_hold_up_the_checks_of_others() {
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let quiet = silent.local_addr().unwrap();
+    let (gone, a) = (dead().await, upstream("a").await);
+    let proxy = Proxy::select(
+        |c: &Context| c.query("to"),
+        [
+            ("quiet", vec![url(quiet)]),
+            ("two", vec![url(gone), url(a)]),
+        ],
+    )
+    .health_check(
+        HealthCheck::new("/")
+            .interval(Duration::from_millis(50))
+            .timeout(Duration::from_secs(30))
+            .fail_threshold(1),
+    )
+    .build();
+    let addr = front(proxy).await;
+    send(addr, "GET", "/api/x?to=two", &[]).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for _ in 0..4 {
+        assert_eq!(send(addr, "GET", "/api/x?to=two", &[]).await.status, 200);
+    }
+}

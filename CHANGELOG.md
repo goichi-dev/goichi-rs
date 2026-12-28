@@ -38,6 +38,9 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - **`Jwt` checks tokens of an identity provider** with its public keys, with the new feature `jwt-keys`: `Jwt::public_key`
   and `public_keys` with keys from PEM or JWK, and `Jwt::jwks` with the key set at a URL, which follows the provider
   when it changes keys. RSA, ECDSA and Ed25519, on a server and in a Worker. `Jwt::check` is `verify` for both kinds of key.
+- **`Proxy::select`** picks the upstream of each request by its name, such as by tenant, and `set_upstream` and
+  `remove_upstream` change them while the app runs. `ProxyBuilder::request_headers` changes the headers that go upstream, and
+  `target_host` sends the target's own host. Health checks of all targets run at the same time.
 - `Cors::allow_origin_fn` decides on origins that are not listed, and `expose_headers` lets a page read more headers.
 - `Inbound` names the type of a request body, for the `tower` services behind `App::mount`.
 

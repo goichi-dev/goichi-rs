@@ -1029,6 +1029,25 @@ verified against the system's root certificates, or against your own
 `rustls::ClientConfig` passed to `tls_config` (a private CA, client
 certificates); without it an `https://` target panics at `build`.
 
+`Proxy::select` picks the upstream of each request by its name, here by tenant:
+
+```rust
+let tenants = Proxy::select(
+        |c: &Context| c.header("x-tenant").map(str::to_owned),
+        [("north", ["http://10.0.1.5:8080"]), ("south", ["http://10.0.2.5:8080"])],
+    )
+    .target_host()                          // Host: 10.0.1.5:8080, not the client's
+    .request_headers(|_, headers| {
+        headers.insert("x-api-key", HeaderValue::from_static(KEY));
+    })
+    .build();
+app.proxy("/tenant", tenants.clone());
+tenants.set_upstream("east", ["http://10.0.3.5:8080"]);   // also while the app runs
+```
+
+A name that is not listed gets `404`, so a client's value reaches no address of its own choosing. Check that the caller may
+use the upstream it names. To change answers, wrap the route of the proxy.
+
 `TcpProxy` balances raw TCP connections the same way, probing targets by
 connecting to them:
 
