@@ -71,7 +71,42 @@ a cluster connection with the `redis` crate's `cluster-async` feature. Each
 command uses one key, so it reaches one slot of a cluster. The pub/sub
 `Broker` takes a `redis::Client`; in a cluster give it a client of any one
 node, since Redis passes a `PUBLISH` to the subscribers of every node. The
-`redis` crate is re-exported as `goichi_redis::redis`.
+`redis` crate is re-exported as `goichi_redis::redis`. Needs Redis 7.0 or later.
+
+## Redis Sentinel
+
+With the feature `sentinel` the stores and the `Broker` follow a failover. Give
+them a `sentinel::Connection`:
+
+```toml
+goichi-redis = { version = "0.0.14", features = ["sentinel"] }
+```
+
+```rust
+use goichi_redis::redis::ConnectionAddr;
+use goichi_redis::redis::sentinel::{SentinelClientBuilder, SentinelServerType};
+use goichi_redis::{pubsub, sentinel, session};
+
+let sentinels = ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+    .map(|host| ConnectionAddr::Tcp(host.to_owned(), 26379));
+let client = SentinelClientBuilder::new(sentinels, "mymaster", SentinelServerType::Master)?
+    .set_client_to_sentinel_password(sentinel_password)
+    .set_client_to_redis_password(redis_password)
+    .build()?;
+
+let conn = sentinel::Connection::new(client);
+let store = session::Store::new(conn.clone());
+let broker = pubsub::Broker::sentinel(conn);
+```
+
+- While there is no master, commands fail at once. How long that lasts is up to
+  the Sentinels: `down-after-milliseconds`, then a second or two for the vote.
+- Redis answers before its replicas have a write, so a failover can lose the last
+  sessions, counts and idempotency keys. `min-replicas-to-write 1` in `redis.conf`
+  makes a master that is cut off from its replicas refuse writes; it does not close
+  the gap. Messages sent during the failover are lost.
+- The app sends its Redis password to the address a Sentinel names. Give the
+  Sentinels a password of their own, keep them out of reach of clients, or use TLS.
 
 Give each app that shares a Redis database its own prefixes with `prefix`,
 none the start of another. While Redis fails or is slow, `RateLimit` counts
@@ -95,6 +130,12 @@ of that server (`CLIENT KILL TYPE pubsub`).
 
 ```bash
 GOICHI_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p goichi-redis
+```
+
+The failover tests start servers of their own from a `redis-server` program:
+
+```bash
+GOICHI_REDIS_SERVER=$(command -v redis-server) cargo test -p goichi-redis --features sentinel --test sentinel
 ```
 
 ## Licence

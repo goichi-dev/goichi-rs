@@ -37,13 +37,16 @@
 //! [`ConnectionManager`](redis::aio::ConnectionManager), which reconnects by
 //! itself, a [`MultiplexedConnection`](redis::aio::MultiplexedConnection),
 //! which does not, or a cluster connection with the `redis` crate's
-//! `cluster-async` feature.
+//! `cluster-async` feature. For Redis Sentinel there is
+//! `sentinel::Connection`, with the feature `sentinel`. Needs Redis 7.0 or later.
 //! Every key is used alone, so each command reaches one slot of a cluster.
 
 pub mod cache;
 pub mod idempotency;
 pub mod pubsub;
 pub mod ratelimit;
+#[cfg(feature = "sentinel")]
+pub mod sentinel;
 pub mod session;
 
 use std::time::Duration;

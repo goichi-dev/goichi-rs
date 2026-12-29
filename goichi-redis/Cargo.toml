@@ -10,6 +10,12 @@ readme = "README.md"
 keywords = ["goichi", "redis", "session", "rate-limit", "pubsub"]
 categories = ["web-programming::http-server", "database"]
 
+[features]
+sentinel = ["redis/sentinel", "tokio/rt", "tokio/sync"]
+
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }

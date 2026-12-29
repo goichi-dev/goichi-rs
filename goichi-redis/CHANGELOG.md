@@ -6,6 +6,20 @@ changes are in [its changelog](https://github.com/goichi-dev/goichi-rs/blob/mast
 
 ## [Unreleased]
 
+### Added
+
+- Feature `sentinel`: `sentinel::Connection` for the stores and `pubsub::Broker::sentinel` find the master through Redis
+  Sentinel and move to the new one after a failover, also when the old one stays up.
+
+### Changed
+
+- Needs Redis 7.0 or later, the oldest version the tests run on.
+
+### Fixed
+
+- `idempotency::Store`: a request whose `reserve` was sent twice, because the answer of Redis was lost, was told that its
+  own key was busy.
+
 ## [0.0.14] - 2026-12-29
 
 ### Changed

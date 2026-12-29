@@ -16,11 +16,13 @@ use redis::aio::{ConnectionLike, ConnectionManager};
 
 use crate::millis;
 
+// A client may send a command again when the answer was lost, so the key can be this
+// token's already.
 static RESERVE: LazyLock<Script> = LazyLock::new(|| {
     Script::new(
         r"
 local v = redis.call('GET', KEYS[1])
-if v then return v end
+if v and v ~= 'L' .. ARGV[1] then return v end
 redis.call('SET', KEYS[1], 'L' .. ARGV[1], 'PX', ARGV[2])
 return false
 ",

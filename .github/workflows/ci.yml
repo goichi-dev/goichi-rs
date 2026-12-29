@@ -23,10 +23,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rust: ['1.89', 'stable']
+        include:
+          - rust: '1.89'
+            redis: redis:7.0-alpine@sha256:c9d92d840fd011c908f040592857c724ae6d877f2aba5c40ad963276507386b2
+          - rust: stable
+            redis: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     services:
       redis:
-        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        image: ${{ matrix.redis }}
         ports:
           - 6379:6379
         options: >-
@@ -55,6 +59,11 @@ jobs:
         run: |
           GOBIN="$RUNNER_TEMP/pebble" GOFLAGS= go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.10.3 github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@v2.10.3
           echo "GOICHI_PEBBLE_DIR=$RUNNER_TEMP/pebble" >> "$GITHUB_ENV"
+
+      - name: redis-server for the failover tests
+        env:
+          IMAGE: ${{ matrix.redis }}
+        run: echo "GOICHI_REDIS_SERVER=$(bash goichi-redis/tests/server.sh "$IMAGE" "$(mktemp -d)")" >> "$GITHUB_ENV"
 
       - name: test
         run: cargo test --workspace --all-features --locked
