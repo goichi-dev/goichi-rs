@@ -18,12 +18,14 @@ use crate::{App, Body, Context, Error, Inbound, Result};
 mod bucket;
 mod limiter;
 mod password;
+mod queue;
 
 pub use bucket::Bucket;
 pub use limiter::RateLimiter;
 #[cfg(feature = "jwt-keys")]
 pub(crate) use password::subtle;
 pub use password::{pbkdf2, verify_pbkdf2};
+pub use queue::{Job, Queue, consume};
 
 pub use worker;
 

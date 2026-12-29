@@ -1060,6 +1060,79 @@ fn keeps_files_in_r2(s: &Servers) {
     );
 }
 
+fn works_through_queues(s: &Servers) {
+    let tasks = br#"[{"name":"one","fails":0},{"name":"two","fails":1},{"name":"three","fails":9},{"name":"four","fails":0}]"#;
+    let r = send(s.worker, "POST", "/worker/queue", tasks, &[JSON]);
+    check!(r.code == 204, "send: {} {}", r.code, r.text());
+    let r = send(s.worker, "POST", "/worker/queue/typed", b"", &[]);
+    check!(
+        r.code == 204,
+        "send what is no task: {} {}",
+        r.code,
+        r.text()
+    );
+    let r = get(s.worker, "/worker/queue/edges", &[]);
+    check!(
+        r.text() == "[[true,false,true,false,false,false,true,false],true]",
+        "what a queue takes: {} {}",
+        r.code,
+        r.text()
+    );
+    let last = [
+        "jobs-one-1",
+        "jobs-two-2",
+        "jobs-three-3",
+        "jobs-four-1",
+        "other-namethree,fails9",
+        "other-fails9,namethree",
+        "other-not a task",
+        "other-text-127898",
+        "other-null",
+        "other-many0",
+        "other-many249",
+        "other-text-100000",
+    ];
+    let end = Instant::now() + Duration::from_secs(40);
+    let missing = || -> Vec<_> {
+        let either = |t: &&&str| {
+            t.contains("namethree") && last.iter().any(|o| o.contains("namethree") && noted(s, o))
+        };
+        last.iter()
+            .filter(|t| !noted(s, t))
+            .filter(|t| !either(t))
+            .collect()
+    };
+    while !missing().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    check!(
+        missing().is_empty(),
+        "messages that never came: {:?}",
+        missing()
+    );
+    let seen = s.seen.lock().unwrap();
+    let times = |text: &str| seen.iter().filter(|n| *n == text).count();
+    for (text, n) in [
+        ("jobs-one-1", 1),
+        ("jobs-one-2", 0),
+        ("jobs-two-1", 1),
+        ("jobs-two-3", 0),
+        ("jobs-three-4", 0),
+        ("jobs-four-2", 0),
+        ("other-never1", 0),
+        ("other-text-100000", 5),
+    ] {
+        check!(times(text) == n, "{text}: {} times, want {n}", times(text));
+    }
+    let many = (0..250).filter(|i| times(&format!("other-many{i}")) == 1);
+    check!(many.count() == 250, "250 messages do not come once each");
+    let numbers = seen
+        .iter()
+        .any(|n| n.contains("9007199254740992,-9007199254740992,1.5"));
+    check!(numbers, "numbers at the edge arrive as others");
+}
+
 fn checks_public_keys(s: &Servers) {
     let v: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/jwt/vectors.json")).unwrap();
@@ -1232,6 +1305,7 @@ fn main() {
         limits_with_a_binding(&servers);
         serves_assets(&servers);
         keeps_files_in_r2(&servers);
+        works_through_queues(&servers);
         hashes_passwords(&servers);
         checks_public_keys(&servers);
         survives_a_panic(&servers);
