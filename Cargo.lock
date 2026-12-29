@@ -1517,8 +1517,11 @@ dependencies = [
  "getrandom 0.4.4",
  "goichi",
  "http-body-util",
+ "rcgen",
  "redis",
+ "rustls",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -2883,10 +2886,13 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "rand 0.10.4",
+ "rustls",
+ "rustls-native-certs",
  "ryu",
  "sha1_smol",
  "socket2 0.6.5",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "url",
  "xxhash-rust",

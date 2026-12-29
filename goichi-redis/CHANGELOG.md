@@ -6,6 +6,11 @@ changes are in [its changelog](https://github.com/goichi-dev/goichi-rs/blob/mast
 
 ## [Unreleased]
 
+### Added
+
+- Feature `tls` for `rediss://` addresses and for Redis Sentinel over TLS. Before, an app had to find the feature of the
+  `redis` crate and a crypto provider for it by itself.
+
 ## [0.0.15] - 2026-12-29
 
 ### Added

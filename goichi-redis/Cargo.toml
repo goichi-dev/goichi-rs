@@ -12,6 +12,7 @@ categories = ["web-programming::http-server", "database"]
 
 [features]
 sentinel = ["redis/sentinel", "tokio/rt", "tokio/sync"]
+tls = ["redis/tokio-rustls-comp", "dep:rustls"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -22,8 +23,11 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 getrandom = "0.4.3"
 goichi = { version = "0.0.23", path = ".." }
 redis = { version = "1.8.5", default-features = false, features = ["aio", "tokio-comp", "script", "connection-manager"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 tokio = { version = "1.54.1", features = ["time"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 http-body-util = "0.1.5"
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }

@@ -72,7 +72,7 @@ struct Inner {
 }
 
 enum Source {
-    Client(redis::Client, OnceLock<ConnectionManager>),
+    Client(Box<redis::Client>, OnceLock<ConnectionManager>),
     #[cfg(feature = "sentinel")]
     Sentinel(crate::sentinel::Connection),
 }
@@ -93,7 +93,7 @@ impl Source {
                     Some(conn) => conn.clone(),
                     None => {
                         let conn = ConnectionManager::new_lazy_with_config(
-                            client.clone(),
+                            client.as_ref().clone(),
                             ConnectionManagerConfig::new(),
                         )?;
                         publisher.get_or_init(|| conn).clone()
@@ -109,7 +109,7 @@ impl Source {
     /// The client to subscribe with, and the server it leads to when that can change.
     async fn client(&self) -> redis::RedisResult<(redis::Client, Option<redis::ConnectionAddr>)> {
         match self {
-            Source::Client(client, _) => Ok((client.clone(), None)),
+            Source::Client(client, _) => Ok((client.as_ref().clone(), None)),
             #[cfg(feature = "sentinel")]
             Source::Sentinel(conn) => {
                 let (client, addr) = conn.master().await?;
@@ -163,7 +163,7 @@ impl Broker {
     /// When the system has no source of random numbers for the broker's id.
     pub fn new(client: redis::Client) -> Self {
         Self::build(
-            Source::Client(client, OnceLock::new()),
+            Source::Client(Box::new(client), OnceLock::new()),
             "pubsub:".to_owned(),
         )
     }
