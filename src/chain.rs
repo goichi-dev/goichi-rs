@@ -104,7 +104,14 @@ impl Next {
     /// responses here, so the middleware that called `run` always sees the
     /// status the client will get.
     pub fn run(self, c: Context) -> BoxFuture<Response> {
-        Box::pin(async move {
+        Box::pin(self.answer(c))
+    }
+
+    /// Every request makes this future once for each middleware and once for the handler, so it
+    /// holds one `Context` and no more: see `the_future_of_a_request_stays_small`. An `async fn`
+    /// would keep its parameters twice.
+    fn answer(self, c: Context) -> impl Future<Output = Response> + Send {
+        async move {
             let on_error = c.on_error().cloned();
             let res = match self.chain.get(self.index).cloned() {
                 Some(middleware) => {
@@ -113,13 +120,13 @@ impl Next {
                         index: self.index + 1,
                         endpoint: self.endpoint,
                     };
-                    settle(move || middleware.call(c, next)).await
+                    settle(begin(move || middleware.call(c, next))).await
                 }
                 None => match self.endpoint {
-                    Endpoint::Handler(handler) => settle(move || handler(c)).await,
+                    Endpoint::Handler(handler) => settle(begin(move || handler(c))).await,
                     Endpoint::NotFound(None) => json_error(StatusCode::NOT_FOUND, "not found"),
                     Endpoint::NotFound(Some(handler)) => {
-                        with_status(handler, c, StatusCode::NOT_FOUND).await
+                        Box::pin(with_status(handler, c, StatusCode::NOT_FOUND)).await
                     }
                     Endpoint::Preflight => empty(StatusCode::NO_CONTENT),
                     Endpoint::Allow {
@@ -130,7 +137,7 @@ impl Next {
                         let status = StatusCode::METHOD_NOT_ALLOWED;
                         let mut res = match handler {
                             _ if options => empty(StatusCode::NO_CONTENT),
-                            Some(handler) => with_status(handler, c, status).await,
+                            Some(handler) => Box::pin(with_status(handler, c, status)).await,
                             None => json_error(status, "method not allowed"),
                         };
                         if let Ok(value) = HeaderValue::from_str(&allow) {
@@ -144,12 +151,12 @@ impl Next {
                 Some(on_error) => answer_error(&on_error, res),
                 None => res,
             }
-        })
+        }
     }
 }
 
 async fn with_status(handler: BoxHandler, c: Context, status: StatusCode) -> Response {
-    let mut res = settle(move || handler(c)).await;
+    let mut res = settle(begin(move || handler(c))).await;
     if res.status() == StatusCode::OK && res.extensions().get::<Found>().is_none() {
         *res.status_mut() = status;
     }
@@ -200,11 +207,14 @@ pub(crate) fn compose(chain: Vec<BoxMiddleware>, handler: BoxHandler) -> BoxHand
     })
 }
 
-async fn settle<F>(start: F) -> Response
-where
-    F: FnOnce() -> BoxFuture<Result<Response>>,
-{
-    let outcome = match std::panic::catch_unwind(AssertUnwindSafe(start)) {
+type Begun = std::thread::Result<BoxFuture<Result<Response>>>;
+
+fn begin(start: impl FnOnce() -> BoxFuture<Result<Response>>) -> Begun {
+    std::panic::catch_unwind(AssertUnwindSafe(start))
+}
+
+async fn settle(begun: Begun) -> Response {
+    let outcome = match begun {
         Ok(future) => AssertUnwindSafe(future).catch_unwind().await,
         Err(panic) => Err(panic),
     };
@@ -229,4 +239,23 @@ pub(crate) fn error_response(err: &Error) -> Response {
     res.extensions_mut().insert(Refusal(Arc::new(own)));
     res.extensions_mut().insert(Failed);
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn future_size<A, B, F>(_: fn(A, B) -> F) -> usize {
+        size_of::<F>()
+    }
+
+    /// glibc keeps freed blocks of up to 1032 bytes at hand for each thread. Larger ones, as in
+    /// 0.0.19, take the slow way through `malloc` with every request.
+    #[test]
+    fn the_future_of_a_request_stays_small() {
+        let size = future_size(Next::answer);
+        let context = size_of::<Context>();
+        assert!(size < 2 * context, "{size} bytes, a Context has {context}");
+        assert!(size <= 1024, "{size} bytes");
+    }
 }
