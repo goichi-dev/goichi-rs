@@ -76,6 +76,8 @@ pub mod middleware;
 mod mount;
 #[cfg(feature = "mqtt")]
 pub mod mqtt;
+#[cfg(any(not(target_family = "wasm"), feature = "hub"))]
+mod origin;
 mod path;
 #[cfg(feature = "proxy")]
 pub mod proxy;

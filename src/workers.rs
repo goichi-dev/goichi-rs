@@ -16,11 +16,15 @@ use crate::conn::ConnState;
 use crate::{App, Body, Context, Error, Inbound, Result};
 
 mod bucket;
+#[cfg(feature = "hub")]
+mod hub;
 mod limiter;
 mod password;
 mod queue;
 
 pub use bucket::Bucket;
+#[cfg(feature = "hub")]
+pub use hub::{Connection, GoichiHub, Hub};
 pub use limiter::RateLimiter;
 #[cfg(feature = "jwt-keys")]
 pub(crate) use password::subtle;

@@ -10,6 +10,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use tungstenite::client::IntoClientRequest;
+use tungstenite::{Message, WebSocket};
 use worker_test::{BIG, MAX_BODY, SECRET, Seen};
 
 const LOG: &str = "build/wrangler.log";
@@ -1133,6 +1135,186 @@ fn works_through_queues(s: &Servers) {
     check!(numbers, "numbers at the edge arrive as others");
 }
 
+/// One browser in a room of the hub.
+struct Socket {
+    ws: WebSocket<TcpStream>,
+    protocol: Option<String>,
+}
+
+impl Socket {
+    /// The status of the answer when it is no connection.
+    fn open(s: &Servers, query: &str, headers: &[(&'static str, &str)]) -> Result<Self, u16> {
+        let url = format!("ws://{}/worker/hub?{query}", s.worker);
+        let mut req = url.into_client_request().unwrap();
+        for (name, value) in headers {
+            req.headers_mut().insert(*name, value.parse().unwrap());
+        }
+        let stream = TcpStream::connect(s.worker).unwrap();
+        let wait = Some(Duration::from_secs(10));
+        stream.set_read_timeout(wait).unwrap();
+        match tungstenite::client(req, stream) {
+            Ok((ws, res)) => Ok(Self {
+                ws,
+                protocol: res
+                    .headers()
+                    .get("sec-websocket-protocol")
+                    .map(|v| v.to_str().unwrap().to_owned()),
+            }),
+            Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(res))) => {
+                Err(res.status().as_u16())
+            }
+            Err(err) => panic!("handshake: {err}"),
+        }
+    }
+
+    fn join(s: &Servers, query: &str) -> Self {
+        Self::open(s, query, &[]).unwrap_or_else(|code| panic!("{query}: {code}"))
+    }
+
+    fn say(&mut self, message: Message) {
+        self.ws.send(message).unwrap();
+    }
+
+    /// The next message, or `closed <code> <reason>`.
+    fn next(&mut self) -> String {
+        match self.ws.read() {
+            Ok(Message::Text(text)) => text.to_string(),
+            Ok(Message::Close(Some(frame))) => {
+                format!("closed {} {}", u16::from(frame.code), frame.reason)
+            }
+            other => format!("{other:?}"),
+        }
+    }
+}
+
+/// What the hub counts for a request of its routes.
+fn hub(s: &Servers, method: &str, query: &str, body: &str) -> String {
+    let target = format!("/worker/hub?{query}");
+    let r = send(s.worker, method, &target, body.as_bytes(), &[JSON]);
+    format!("{} {}", r.code, r.text())
+}
+
+fn connects_browsers(s: &Servers) {
+    let own = format!("http://{}", s.worker);
+    for (query, origin, want) in [
+        ("room=o", own.as_str(), 0),
+        ("room=o", "https://evil.test", 403),
+        ("room=o", "null", 403),
+        ("room=o&origins=https://a.test", "https://A.test", 0),
+        ("room=o&origins=https://a.test", own.as_str(), 403),
+        ("room=o&origins=https://a.test", "https://a.test.evil", 403),
+        ("room=o&origins=*", "https://evil.test", 0),
+        ("room=o&binding=NO_SUCH_BINDING", own.as_str(), 500),
+        ("room=o&tags=1,2,3,4,5,6,7,8,9,10,11", own.as_str(), 500),
+        ("room=o&tags=1,2,3,4,5,6,7,8,9,10", own.as_str(), 0),
+    ] {
+        let got = Socket::open(s, query, &[("origin", origin)]).err();
+        check!(
+            got.unwrap_or(0) == want,
+            "a page of {origin} with {query}: {got:?}, want {want}"
+        );
+    }
+    for headers in [&[][..], &["Upgrade: h2c", "Connection: Upgrade"]] {
+        let r = get(s.worker, "/worker/hub?room=o", headers);
+        check!(r.code == 426, "no WebSocket: {} {}", r.code, r.text());
+    }
+    let long = format!("room=o&tags={}", "x".repeat(256));
+    check!(Socket::open(s, &long, &[]).is_ok(), "a tag of 256");
+    check!(
+        Socket::open(s, &format!("{long}x"), &[]).err() == Some(500),
+        "a tag of 257"
+    );
+    for (offered, want) in [("staff", Some("staff")), ("staff, token", Some("staff"))] {
+        let headers = [("sec-websocket-protocol", offered)];
+        let got = Socket::open(s, "room=o", &headers).map(|w| w.protocol);
+        check!(got == Ok(want.map(str::to_owned)), "{offered}: {got:?}");
+    }
+
+    let mut kitchen = Socket::join(s, "room=shop&tags=kitchen,menu,menu");
+    let mut staff = Socket::join(s, "room=shop&tags=staff,menu");
+    let mut guest = Socket::join(
+        s,
+        "room=shop&tags=%E0%B9%82%E0%B8%95%E0%B9%8A%E0%B8%B0%25%26",
+    );
+    let mut plain = Socket::join(s, "room=shop");
+    let mut elsewhere = Socket::join(s, "room=other&tags=staff");
+    check!(plain.protocol.is_none(), "a protocol nobody offered");
+    for (query, body, want) in [
+        ("room=shop&tags=kitchen", "1", "200 1"),
+        ("room=shop&tags=menu,staff,kitchen", "2", "200 2"),
+        ("room=shop&tags=nobody", "3", "200 0"),
+        ("room=shop&tags=", "4", "200 0"),
+        (
+            "room=shop&tags=%E0%B9%82%E0%B8%95%E0%B9%8A%E0%B8%B0%25%26",
+            "5",
+            "200 1",
+        ),
+        ("room=shop", r#"{"all":"ทุกคน"}"#, "200 4"),
+        ("room=empty", "6", "200 0"),
+        ("room=other", "7", "200 1"),
+    ] {
+        let got = hub(s, "POST", query, body);
+        check!(got == want, "send to {query}: {got}, want {want}");
+    }
+    let all = r#"{"all":"ทุกคน"}"#;
+    for (who, socket, want) in [
+        ("kitchen", &mut kitchen, &["1", "2", all][..]),
+        ("staff", &mut staff, &["2", all]),
+        ("guest", &mut guest, &["5", all]),
+        ("plain", &mut plain, &[all]),
+        ("elsewhere", &mut elsewhere, &["7"]),
+    ] {
+        for want in want {
+            let got = socket.next();
+            check!(got == *want, "{who} gets {got}, want {want}");
+        }
+    }
+
+    plain.say(Message::text("hello"));
+    plain.say(Message::binary(vec![0_u8; 200_000]));
+    plain.say(Message::text("ping"));
+    check!(plain.next() == "pong", "no pong");
+    let large = format!("\"{}\"", "z".repeat(60_000));
+    check!(
+        hub(s, "POST", "room=shop", &large) == "200 4",
+        "a large message"
+    );
+    for socket in [&mut kitchen, &mut staff, &mut guest, &mut plain] {
+        check!(socket.next() == large, "a large message arrives changed");
+    }
+
+    let got = hub(s, "DELETE", "room=shop&tags=kitchen,staff", "");
+    check!(got == "200 2", "disconnect: {got}");
+    for socket in [&mut kitchen, &mut staff] {
+        let got = socket.next();
+        check!(got == "closed 4001 disconnected", "disconnected: {got}");
+    }
+    let _ = plain.ws.close(None);
+    let got = plain.next();
+    check!(got.starts_with("closed 1000"), "a browser leaves: {got}");
+    let left = || hub(s, "POST", "room=shop", "8") == "200 1";
+    check!(soon(left), "closed connections are still counted");
+
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let mut over = Socket::join(s, &format!("room=time&tags=u&until={}", now - 1));
+    let mut later = Socket::join(s, &format!("room=time&tags=u&until={}", now + 600));
+    let got = hub(s, "POST", "room=time&tags=u", "9");
+    check!(got == "200 1", "one of two has expired: {got}");
+    let got = [over.next(), later.next()];
+    check!(got == ["closed 4001 expired", "9"], "expiry: {got:?}");
+}
+
+/// Cloudflare takes the room out of memory after some ten seconds without work.
+fn wakes_a_sleeping_room(s: &Servers, sleeper: &mut Socket, since: Instant) {
+    std::thread::sleep(Duration::from_secs(12).saturating_sub(since.elapsed()));
+    sleeper.say(Message::text("ping"));
+    check!(sleeper.next() == "pong", "no pong of a sleeping room");
+    let got = hub(s, "POST", "room=sleep&tags=late", "1");
+    check!(got == "200 1", "a room that slept: {got}");
+    let got = sleeper.next();
+    check!(got == "1", "a connection of a room that slept: {got}");
+}
+
 fn checks_public_keys(s: &Servers) {
     let v: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/jwt/vectors.json")).unwrap();
@@ -1292,6 +1474,8 @@ fn main() {
         seen,
     };
     if answers(worker) {
+        let mut sleeper = Socket::join(&servers, "room=sleep&tags=late");
+        let since = Instant::now();
         answers_as_a_server(&servers);
         believes_the_runtime_only(&servers);
         keeps_state(&servers);
@@ -1306,6 +1490,8 @@ fn main() {
         serves_assets(&servers);
         keeps_files_in_r2(&servers);
         works_through_queues(&servers);
+        connects_browsers(&servers);
+        wakes_a_sleeping_room(&servers, &mut sleeper, since);
         hashes_passwords(&servers);
         checks_public_keys(&servers);
         survives_a_panic(&servers);
