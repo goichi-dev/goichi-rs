@@ -48,9 +48,13 @@ pub fn path(data: &[u8]) {
     let Ok(uri) = format!("/{text}").parse::<Uri>() else {
         return;
     };
-    let once = normalize(&uri).unwrap_or(uri);
+    let Ok(once) = normalize(&uri) else {
+        assert!(text.len() > 20_000, "a short path is refused");
+        return;
+    };
+    let once = once.unwrap_or(uri);
     assert!(
-        normalize(&once).is_none_or(|twice| twice == once),
+        normalize(&once).is_ok_and(|twice| twice.is_none_or(|twice| twice == once)),
         "path changes when read again"
     );
     let path = once.path();

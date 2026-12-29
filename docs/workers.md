@@ -12,7 +12,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-goichi = { version = "0.0.22", features = ["workers"] }
+goichi = { version = "0.0.23", features = ["workers"] }
 worker = { version = "0.10", features = ["http"] }
 serde_json = "1"
 
@@ -228,6 +228,9 @@ in a secret (`wrangler secret put ANTHROPIC_KEY`) and out of what you log.
 The feature `webpush` works in a Worker as on a server, see the [README](../README.md#push-notifications). It needs no
 `httpclient-tls` here. A message to many subscribers is best sent from a queue, a few to each message.
 
+A Worker does not see which address a name leads to, so an endpoint under a name of your own network is called, if the Worker can
+reach it. Name the push services you take in `allow_hosts`, or set the compatibility flag `global_fetch_strictly_public`.
+
 ## Rate limits
 
 `workers::RateLimiter` limits each client with a rate limiting binding, which counts for all copies of the Worker in a
@@ -260,7 +263,7 @@ header for pages that load fonts, images or scripts from elsewhere. As `not_foun
 directory = "dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*"]
+run_worker_first = true
 ```
 
 ```rust
@@ -271,6 +274,9 @@ app.not_found(|c: Context| async move {
     workers::assets(c, "ASSETS").await
 });
 ```
+
+With `run_worker_first = ["/api/*"]` Cloudflare sends the other files itself, which costs no request, but then without your
+middleware: no `Jwt` guards them, and pages have none of the security headers unless a file `_headers` in `dist` sets them.
 
 ## Files in R2
 
@@ -290,19 +296,22 @@ async fn upload(mut c: Context) -> Result<Response> {
     if !["image/jpeg", "image/png"].contains(&kind.as_str()) {
         return Err(Error::bad_request("send a JPEG or a PNG"));
     }
-    let key = format!("images/{}", c.param("name").unwrap_or_default());
+    let name = c.param("name").unwrap_or_default();
+    let key = format!("images/{}/{name}", user_id(&c)?);
     let data = c.body().await?;
     Bucket::of(&c, "IMAGES")?.put(&key, data, &kind).await?;
     c.no_content()
 }
 
 async fn image(c: Context) -> Result<Response> {
-    let key = format!("images/{}", c.param("name").unwrap_or_default());
+    let (user, name) = (c.param("user"), c.param("name"));
+    let key = format!("images/{}/{}", user.unwrap_or_default(), name.unwrap_or_default());
     Bucket::of(&c, "IMAGES")?.send(&c, &key).await
 }
 ```
 
-`send` answers `404` without an object and `304` when the client has it already, and does not read the file into memory. All but
+`put` writes over what is there, so keep the files of one user under a name that no other can choose, here `user_id` of your
+login. `send` answers `404` without an object and `304` when the client has it already, and does not read the file into memory. All but
 PDF files get `Content-Security-Policy: sandbox`, so that HTML or SVG somebody uploaded runs no scripts on your site; set the
 header on the answer for pages of your own. `get` reads up to 32 MiB into memory, `delete` takes any number of keys. Lists,
 parts of an object and uploads in parts are in `c.env()?.bucket("IMAGES")`.
@@ -362,7 +371,9 @@ ones, which would arrive changed. Send those as strings.
 ## Passwords
 
 `workers::pbkdf2` and `workers::verify_pbkdf2` compute PBKDF2 with SHA-256 in the runtime, which takes far less CPU time than
-WebAssembly. Cloudflare allows 100 000 iterations at most, which `wrangler dev` does not check.
+WebAssembly. Cloudflare allows 100 000 iterations at most, which `wrangler dev` does not check. That is less than the 600 000
+OWASP recommends for this hash: ask for long passwords, limit the rate of logins, and run the password through HMAC with a
+secret of the Worker first, so that a stolen database alone is no use.
 
 ```rust
 let mut salt = [0; 16];
@@ -415,6 +426,9 @@ What a browser sends is dropped, but for the text `ping`, which the room answers
 was away has missed what was sent meanwhile, so load the state again after every connect. A connection that has expired
 gets no message and is closed with the code `4001` when the next one would be sent on it; one that `disconnect` closes gets
 the same code.
+
+A room does not count the connections of a user, and each text a browser sends other than `ping` wakes it: put a
+`workers::RateLimiter` before `connect`, with the user as its key.
 
 ## Queries to D1
 

@@ -106,14 +106,14 @@ impl Jwks {
             && let Some(key) = set.get(kid)
         {
             if at.elapsed() >= self.refresh && self.turn(MIN_INTERVAL) == Turn::Mine {
-                self.fetch_aside().await;
+                self.fetch_aside();
             }
             return Some(key.clone());
         }
         let empty = lock(&self.state).set.is_none();
         match self.turn(if empty { RETRY_EMPTY } else { MIN_INTERVAL }) {
             Turn::Mine => {
-                self.fetch_aside().await;
+                self.fetch_aside();
                 self.settled().await;
             }
             Turn::Another => self.settled().await,
@@ -137,9 +137,10 @@ impl Jwks {
         Turn::Mine
     }
 
-    /// On a task of its own, which the request that asks for it cannot cancel. A Worker has none
-    /// beyond the request, so there it is waited for.
-    async fn fetch_aside(&self) {
+    /// On a task of its own, which the request that asks for it cannot cancel. In a Worker the
+    /// runtime has to know of it: it drops the work of a request whose client has left, and
+    /// nobody else would fetch the keys until `GIVEN_UP`.
+    fn fetch_aside(&self) {
         let (this, running) = (self.clone(), Running(self.state.clone()));
         let fetch = async move {
             let _running = running;
@@ -151,7 +152,7 @@ impl Jwks {
         #[cfg(not(target_family = "wasm"))]
         tokio::spawn(fetch);
         #[cfg(target_family = "wasm")]
-        fetch.await;
+        crate::workers::keep(fetch);
     }
 
     async fn settled(&self) {

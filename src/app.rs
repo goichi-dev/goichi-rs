@@ -1122,10 +1122,16 @@ impl Server {
         conn: Arc<ConnState>,
     ) -> Response {
         let mut req = req;
-        if let Some(uri) = crate::path::normalize(req.uri()) {
-            *req.uri_mut() = uri;
-        }
-        let one_host = one_host(&mut req);
+        let normal = crate::path::normalize(req.uri());
+        let refused = match normal {
+            Err(_) => Some((StatusCode::URI_TOO_LONG, "request target too long")),
+            Ok(uri) => {
+                if let Some(uri) = uri {
+                    *req.uri_mut() = uri;
+                }
+                (!one_host(&mut req)).then_some((StatusCode::BAD_REQUEST, "malformed request"))
+            }
+        };
         let grpc = req
             .headers()
             .get(CONTENT_TYPE)
@@ -1139,13 +1145,14 @@ impl Server {
         let on_error = self.answers.on_error.as_ref().filter(|_| !grpc);
         let ctx = Context::new(req, params, route, self.body_limit, self.limits.read, conn)
             .with_on_error(on_error.cloned());
-        let mut res = if one_host {
-            Next::new(self.middleware.clone(), endpoint).run(ctx).await
-        } else {
-            let res = json_error(StatusCode::BAD_REQUEST, "malformed request");
-            match on_error {
-                Some(on_error) => answer_error(on_error, res),
-                None => res,
+        let mut res = match refused {
+            None => Next::new(self.middleware.clone(), endpoint).run(ctx).await,
+            Some((status, message)) => {
+                let res = json_error(status, message);
+                match on_error {
+                    Some(on_error) => answer_error(on_error, res),
+                    None => res,
+                }
             }
         };
         if grpc {

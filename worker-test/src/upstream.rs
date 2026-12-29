@@ -20,12 +20,20 @@ pub fn upstream(seen: Seen) -> App {
     let mut app = App::new();
     let v: Value = serde_json::from_str(include_str!("../../tests/jwt/vectors.json")).unwrap();
     let keys: Vec<Value> = v["jwks"].as_object().unwrap().values().cloned().collect();
+    let slow = keys.clone();
     let fetched = Arc::new(AtomicUsize::new(0));
     let count = fetched.clone();
     app.get("/jwks.json", move |c: Context| {
         fetched.fetch_add(1, Ordering::Relaxed);
         let set = json!({ "keys": keys });
         async move { c.json(&set) }
+    });
+    app.get("/jwks-slow.json", move |c: Context| {
+        let set = json!({ "keys": slow });
+        async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            c.json(&set)
+        }
     });
     app.get("/jwks-fetched", move |c: Context| {
         let n = count.load(Ordering::Relaxed);

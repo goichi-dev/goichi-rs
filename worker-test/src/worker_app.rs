@@ -83,6 +83,13 @@ static APP: LazyLock<Worker> = LazyLock::new(|| {
     crate::r2::routes(&mut app);
     crate::queue::routes(&mut app);
     crate::hub::routes(&mut app);
+    app.wrap(|c: Context, next: goichi::Next| async move {
+        if c.path().starts_with("/app/staff") && c.header("x-key") != Some("staff") {
+            return Err(goichi::Error::new(goichi::StatusCode::UNAUTHORIZED, "no"));
+        }
+        Ok(next.run(c).await)
+    });
+    app.get("/worker/slow-keyset", crate::keys::slow_keyset);
     app.get("/worker/password", password)
         .any("/worker/files/*rest", |c: Context| {
             workers::assets(c, "ASSETS")
