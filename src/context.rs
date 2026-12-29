@@ -2,6 +2,7 @@ use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::body::ReadError;
 use crate::chain::{OnError, Refusal};
 use crate::conn::ConnState;
 use crate::middleware::{Private, PrivateSeen};
@@ -11,7 +12,6 @@ use crate::upload::UploadRules;
 use crate::upload::{Form, FormFile, MAX_FIELDS};
 use crate::{Body, Error, Response, Result, RouteInfo, Validate};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Limited};
 use hyper::header::{CONTENT_TYPE, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::{HeaderMap, Method, Request, StatusCode};
@@ -206,25 +206,18 @@ impl Context {
             .body
             .take()
             .ok_or_else(|| Error::internal("request body already read"))?;
-        let read = crate::rt::timeout(
-            self.read_timeout,
-            Limited::new(body, self.body_limit).collect(),
-        );
-        let Ok(result) = read.await else {
+        let read = crate::body::whole(body, self.body_limit);
+        let Ok(result) = crate::rt::timeout(self.read_timeout, read).await else {
             return Err(Error::new(StatusCode::REQUEST_TIMEOUT, "request timeout"));
         };
-        match result {
-            Ok(collected) => {
-                let bytes = collected.to_bytes();
-                self.read = Some(bytes.clone());
-                Ok(bytes)
+        let bytes = result.map_err(|err| match err {
+            ReadError::TooLarge => {
+                Error::new(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")
             }
-            Err(err) if err.is::<http_body_util::LengthLimitError>() => Err(Error::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request body too large",
-            )),
-            Err(_) => Err(Error::bad_request("could not read request body")),
-        }
+            ReadError::Broken => Error::bad_request("could not read request body"),
+        })?;
+        self.read = Some(bytes.clone());
+        Ok(bytes)
     }
 
     /// Reads the request body as JSON into `T`, without checking its rules as `bind` does.

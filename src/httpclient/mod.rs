@@ -35,8 +35,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::body::ReadError;
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::Full;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, StatusCode};
 use serde::Serialize;
@@ -388,17 +389,12 @@ impl Client {
         {
             return Err(too_large());
         }
-        let body = Limited::new(body, limit)
-            .collect()
+        let body = crate::body::whole(body, limit)
             .await
-            .map_err(|err| {
-                if err.is::<http_body_util::LengthLimitError>() {
-                    too_large()
-                } else {
-                    Error::new(ErrorKind::Connection, "the answer broke off")
-                }
-            })?
-            .to_bytes();
+            .map_err(|err| match err {
+                ReadError::TooLarge => too_large(),
+                ReadError::Broken => Error::new(ErrorKind::Connection, "the answer broke off"),
+            })?;
         Ok(Response {
             status: parts.status,
             body,

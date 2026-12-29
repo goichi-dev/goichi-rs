@@ -8,6 +8,20 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.22] - 2026-12-29
+
+### Changed
+
+- **Breaking for Workers:** `Worker::fetch` takes and returns the types of the runtime. In the function with
+  `#[event(fetch)]`, `HttpRequest` becomes `goichi::workers::WebRequest` and `HttpResponse` becomes
+  `goichi::workers::WebResponse`.
+
+### Fixed
+
+- In a Worker the bodies of requests and answers went through the program in small pieces. A file of 4 MB from R2 took
+  223 ms of CPU and takes 2 ms now, and reading 1 MB from a client 3 ms instead of 32 ms. Static assets and the answers
+  `httpclient` reads gain as well.
+
 ## [0.0.21] - 2026-12-29
 
 ### Added

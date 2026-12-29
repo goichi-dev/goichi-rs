@@ -683,6 +683,15 @@ fn calls_other_servers(s: &Servers) {
         &[],
     );
     check!(ok.text().contains(r#""status":200"#), "/out: {}", ok.text());
+    let answer = |path: &str| {
+        let url = escape(&format!("{up}{path}"));
+        get(s.worker, &format!("/out?to={url}"), &[]).text()
+    };
+    let (packed, large) = (answer("/packed"), answer("/size/1001"));
+    check!(
+        packed == large && large.contains("TooLarge"),
+        "35 bytes that unpack to 2000: {packed}, 1001 bytes: {large}"
+    );
     for host in ["0x7f.1", "2130706433", "127.1", "0177.0.0.1", "a.localhost"] {
         let url = escape(&format!("http://{host}:{port}/echo"));
         let r = get(s.worker, &format!("/out?who=public&to={url}"), &[]);
@@ -830,6 +839,13 @@ fn serves_assets(s: &Servers) {
             page.text()
         );
     }
+    let moved = get(s.worker, "/worker/files/page/index.html", &[]);
+    let to = moved.headers.get("location").map_or("", |v| v[0].as_str());
+    check!(
+        moved.code == 307 && to == "/worker/files/page/",
+        "a redirect of the assets: {} to {to}",
+        moved.code
+    );
     for (method, target) in [("POST", "/app"), ("DELETE", "/worker/files/a.txt")] {
         let r = send(s.worker, method, target, b"", &[]);
         check!(r.code == 404, "{method} {target}: {} {}", r.code, r.text());
@@ -877,6 +893,17 @@ fn keeps_files_in_r2(s: &Servers) {
             got.code,
             got.headers,
             got.text()
+        );
+        let through = get(
+            s.worker,
+            &format!("/worker/r2/through?key={}", escape(key)),
+            &[],
+        );
+        check!(
+            through.code == 200 && through.body == *data && through.whole,
+            "{key} read on its way out: {} {} bytes",
+            through.code,
+            through.body.len()
         );
         let policy = if *kind == "application/pdf" {
             ""
