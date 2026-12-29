@@ -73,6 +73,19 @@ command uses one key, so it reaches one slot of a cluster. The pub/sub
 node, since Redis passes a `PUBLISH` to the subscribers of every node. The
 `redis` crate is re-exported as `goichi_redis::redis`. Needs Redis 7.0 or later.
 
+## TLS
+
+The feature `tls` lets a client take a `rediss://` address. It checks the certificate
+against the authorities of the system, or against your own with
+`redis::Client::build_with_tls`:
+
+```toml
+goichi-redis = { version = "0.0.16", features = ["tls"] }
+```
+
+An app that has a second crypto provider of `rustls` in its dependencies chooses one
+first, with `CryptoProvider::install_default`.
+
 ## Redis Sentinel
 
 With the feature `sentinel` the stores and the `Broker` follow a failover. Give
@@ -108,6 +121,32 @@ let broker = pubsub::Broker::sentinel(conn);
 - The app sends its Redis password to the address a Sentinel names. Give the
   Sentinels a password of their own, keep them out of reach of clients, or use TLS.
 - A Sentinel or a server that goes silent is left after a second.
+
+Over TLS, with the feature `tls` as well, a server without the right certificate
+gets no password, neither in the place of a Sentinel nor of the master:
+
+```rust
+use goichi_redis::redis::{ConnectionAddr, TlsCertificates, TlsMode};
+
+let certificates = || TlsCertificates { client_tls: None, root_cert: Some(ca_pem.clone()) };
+let sentinels = ["10.0.0.1", "10.0.0.2", "10.0.0.3"].map(|host| ConnectionAddr::TcpTls {
+    host: host.to_owned(),
+    port: 26379,
+    insecure: false,
+    tls_params: None,
+});
+let client = SentinelClientBuilder::new(sentinels, "mymaster", SentinelServerType::Master)?
+    .set_client_to_sentinel_password(sentinel_password)
+    .set_client_to_sentinel_certificates(certificates())
+    .set_client_to_redis_password(redis_password)
+    .set_client_to_redis_tls_mode(TlsMode::Secure)
+    .set_client_to_redis_certificates(certificates())
+    .build()?;
+```
+
+Set both sides: TLS to the Sentinels alone leaves the connection to Redis, and its
+password, in clear text. The certificate of a node must name the address that the
+Sentinels tell.
 
 Give each app that shares a Redis database its own prefixes with `prefix`,
 none the start of another. While Redis fails or is slow, `RateLimit` counts
