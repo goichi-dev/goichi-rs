@@ -859,6 +859,97 @@ fn serves_assets(s: &Servers) {
     );
 }
 
+/// Middleware and the assets read a path each on their own.
+fn guards_assets(s: &Servers) {
+    const FILE: &str = "for the staff";
+    let r = get(s.worker, "/app/staff/plan.txt", &["x-key: staff"]);
+    check!(r.text().contains(FILE), "with the key: {}", r.text());
+    let long = format!("/app/x/../staff/plan.txt?{}", "q".repeat(9_000));
+    for target in [
+        "/app/staff/plan.txt",
+        "/app/%73taff/plan.txt",
+        "/app%2fstaff/plan.txt",
+        "/app%2Fstaff%2Fplan.txt",
+        "//app/staff/plan.txt",
+        "/app//staff/plan.txt",
+        "/app/x/../staff/plan.txt",
+        "/app/x/%2e%2e/staff/plan.txt",
+        "/app/x%2f..%2fstaff/plan.txt",
+        "/app/./staff/plan.txt",
+        "/app\\staff\\plan.txt",
+        "/app%5cstaff%5cplan.txt",
+        "/app%5Cstaff%5Cplan.txt",
+        "/app/%5Cstaff/plan.txt",
+        "/app/STAFF/plan.txt",
+        "/app/staff%2fplan.txt",
+        "/app/staff%3B/plan.txt",
+        "/app/staff%00/plan.txt",
+        "/app/staff%20/plan.txt",
+        "/app/%2573taff/plan.txt",
+        "/app/staff/plan.txt/",
+        "/app/staff//plan.txt",
+        &long,
+    ] {
+        let r = get(s.worker, target, &[]);
+        check!(
+            !r.text().contains(FILE),
+            "{target:.60} sends a guarded file: {}",
+            r.code
+        );
+    }
+}
+
+/// A client whose token makes the Worker fetch the keys may leave before they are here.
+/// `wrangler dev` does not drop the work of such a client, so this shows only that the keys come.
+fn fetches_keys_for_a_client_that_left(s: &Servers) {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/jwt/vectors.json")).unwrap();
+    let token = v["tokens"].as_object().unwrap().values().next().unwrap();
+    let from = escape(&format!("http://{}/jwks-slow.json", s.upstream));
+    let target = format!(
+        "/worker/slow-keyset?from={from}&token={}",
+        token.as_str().unwrap()
+    );
+    let mut gone = TcpStream::connect(s.worker).unwrap();
+    write!(gone, "GET {target} HTTP/1.1\r\nHost: app.test\r\n\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(gone);
+    std::thread::sleep(Duration::from_millis(500));
+    let began = Instant::now();
+    let r = get(s.worker, &target, &[]);
+    check!(
+        r.text() == "ichi" && began.elapsed() < Duration::from_secs(5),
+        "after a client that left: {} {} in {:?}",
+        r.code,
+        r.text(),
+        began.elapsed()
+    );
+}
+
+/// Clients that send their body slowly do not keep others waiting.
+fn waits_for_slow_bodies(s: &Servers) {
+    let mut slow = Vec::new();
+    for head in [
+        "Content-Length: 1000\r\n\r\nabc",
+        "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+    ] {
+        for _ in 0..30 {
+            let mut conn = TcpStream::connect(s.worker).unwrap();
+            write!(conn, "POST /echo HTTP/1.1\r\nHost: app.test\r\n{head}").unwrap();
+            slow.push(conn);
+        }
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let began = Instant::now();
+    let r = get(s.worker, "/worker/env", &[]);
+    check!(
+        r.code == 200 && began.elapsed() < Duration::from_secs(2),
+        "next to 60 slow bodies: {} in {:?}",
+        r.code,
+        began.elapsed()
+    );
+}
+
 fn keeps_files_in_r2(s: &Servers) {
     let at = |key: &str| format!("/worker/r2?key={}", escape(key));
     let one = |r: &Reply, name: &str| r.headers.get(name).map_or("", |v| v[0].as_str()).to_owned();
@@ -1602,6 +1693,9 @@ fn main() {
         runs_on_a_schedule(&servers);
         limits_with_a_binding(&servers);
         serves_assets(&servers);
+        guards_assets(&servers);
+        waits_for_slow_bodies(&servers);
+        fetches_keys_for_a_client_that_left(&servers);
         keeps_files_in_r2(&servers);
         works_through_queues(&servers);
         connects_browsers(&servers);

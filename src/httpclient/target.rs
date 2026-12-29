@@ -13,10 +13,13 @@ pub(crate) struct Target {
 
 impl Target {
     pub(crate) fn uri(&self) -> Uri {
+        self.checked().expect("httpclient: checked URL")
+    }
+
+    fn checked(&self) -> Option<Uri> {
         let scheme = if self.https { "https" } else { "http" };
-        format!("{scheme}://{}{}", self.authority, self.path_and_query)
-            .parse()
-            .expect("httpclient: checked URL")
+        let url = format!("{scheme}://{}{}", self.authority, self.path_and_query);
+        url.parse().ok()
     }
 
     pub(crate) fn origin(&self) -> (bool, String, u16) {
@@ -221,9 +224,7 @@ fn parse_absolute(raw: &str) -> Result<Target, &'static str> {
         port,
         path_and_query,
     };
-    format!("http://{}{}", target.authority, target.path_and_query)
-        .parse::<Uri>()
-        .map_err(|_| "malformed URL")?;
+    target.checked().ok_or("malformed URL")?;
     Ok(target)
 }
 
@@ -355,6 +356,19 @@ mod tests {
             ),
         ] {
             assert_eq!(follow(base, reference), want, "{reference}");
+        }
+    }
+
+    #[test]
+    fn takes_a_url_of_any_length_or_refuses_it() {
+        for scheme in ["http", "https"] {
+            for len in 65_500..65_560 {
+                let start = format!("{scheme}://a.example/");
+                let url = format!("{start}{}", "x".repeat(len - start.len()));
+                if let Ok(target) = parse(None, &url) {
+                    assert_eq!(target.uri().to_string().len(), len);
+                }
+            }
         }
     }
 }

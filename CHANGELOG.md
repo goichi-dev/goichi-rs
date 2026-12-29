@@ -8,6 +8,21 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.23] - 2026-12-29
+
+### Security
+
+- A request target that got longer than 65,534 bytes when its path was normalized reached middleware, handlers and the
+  proxy as the client sent it: `/public/../admin/` with many lone `%` and a long query passed a check for `/admin` by path.
+  Such a request is answered `414` now. All versions up to 0.0.22 have this, on servers and in Workers.
+- In a Worker, `Jwt` fetched a key set as part of the request that asked for it. Where the runtime drops the work of a client
+  that has left, others could not fetch the keys for 15 seconds, so that good tokens were refused and withdrawn keys stayed
+  in use. The fetch goes on without the client now.
+- `httpclient` panicked on an `https` URL of exactly 65,535 bytes, which a redirect or a user of the app can name. It is an
+  error now.
+- In a Worker a client that sent nothing yet made the app take 256 KB for its body; it is 16 KB now.
+- `Debug` of `webpush::Subscription` and `webpush::Keys` shows neither the endpoint nor the keys.
+
 ## [0.0.22] - 2026-12-29
 
 ### Changed

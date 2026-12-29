@@ -91,8 +91,9 @@ impl fmt::Debug for Config {
     }
 }
 
-/// What `PushManager.subscribe` of a browser returns, as its JSON.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What `PushManager.subscribe` of a browser returns, as its JSON. `Debug` leaves out what lets
+/// others send to that browser: the path of the endpoint and the keys.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subscription {
     /// The URL of the push service for this browser.
     pub endpoint: String,
@@ -100,13 +101,29 @@ pub struct Subscription {
     pub keys: Keys,
 }
 
+impl fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let host = self.endpoint.parse::<hyper::Uri>().ok();
+        let host = host.as_ref().and_then(|u| u.host()).unwrap_or_default();
+        f.debug_struct("Subscription")
+            .field("host", &host)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The keys of a `Subscription`, in base64url.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Keys {
     /// The public key of the browser.
     pub p256dh: String,
     /// The secret it shares with your site.
     pub auth: String,
+}
+
+impl fmt::Debug for Keys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Keys").finish_non_exhaustive()
+    }
 }
 
 /// How long a device that saves its battery may wait with a message.
@@ -496,6 +513,22 @@ fn seal(keys: &Keys, body: &[u8], own: &SecretKey, salt: &[u8; SALT]) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_shows_no_secret() {
+        let to = Subscription {
+            endpoint: "https://user:pw@push.example/send/secret-id?t=secret".into(),
+            keys: Keys {
+                p256dh: "secret-key".into(),
+                auth: "secret-auth".into(),
+            },
+        };
+        assert_eq!(
+            format!("{to:?}"),
+            r#"Subscription { host: "push.example", .. }"#
+        );
+        assert_eq!(format!("{:?}", to.keys), "Keys { .. }");
+    }
 
     fn sender(key: &str, subject: &str) -> Result<Sender, Error> {
         Sender::new(Config {

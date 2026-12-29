@@ -63,6 +63,39 @@ async fn two_host_headers_are_refused() {
     assert!(raw.contains("x-content-type-options"), "{raw}");
 }
 
+/// A `%` alone grows to `%25`, which can make a target longer than one may be. Middleware must
+/// not see it as it came then: it would read another path than the proxy or handler behind it.
+#[tokio::test]
+async fn a_path_that_cannot_be_normalized_is_refused() {
+    let mut app = App::new();
+    app.wrap(|c: Context, next: goichi::Next| async move {
+        if c.path().starts_with("/admin") {
+            return Err(goichi::Error::new(hyper::StatusCode::FORBIDDEN, "no"));
+        }
+        Ok(next.run(c).await)
+    });
+    app.get(
+        "/*path",
+        |c: Context| async move { c.text(c.path().to_owned()) },
+    );
+    let addr = common::start(app).await;
+    for path in ["/public/../admin/users/", "/%61dmin/users/", "//admin/"] {
+        let short = get(addr, &format!("{path}%%%"), &["app"]).await;
+        assert!(short.starts_with("HTTP/1.1 403"), "{path}");
+        for len in 65_440..65_460 {
+            let mut target = format!("{path}{}?", "%".repeat(40));
+            target.push_str(&"q".repeat(len - target.len()));
+            let raw = get(addr, &target, &["app"]).await;
+            let status = raw.get(9..12).unwrap_or_default();
+            assert!(["403", "414"].contains(&status), "{path} {len}: {status}");
+        }
+        let mut target = format!("{path}{}?", "%".repeat(40));
+        target.push_str(&"q".repeat(65_490 - target.len()));
+        let raw = get(addr, &target, &["app"]).await;
+        assert!(raw.starts_with("HTTP/1.1 414"), "{path} {:.60}", raw);
+    }
+}
+
 #[tokio::test]
 async fn the_authority_wins_over_http2() {
     let addr = app().await;

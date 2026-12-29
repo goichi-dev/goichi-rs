@@ -8,10 +8,13 @@ use hyper::http::uri::PathAndQuery;
 /// `/api/x/../admin` cannot pass a check made for `/api/admin`. A `%` that
 /// starts no escape becomes `%25`: kept as it is, it could form one with what
 /// is decoded after it, as in `%%361dmin`.
-pub(crate) fn normalize(uri: &Uri) -> Option<Uri> {
+///
+/// A target that is too long with that is an error, never one that is normal: what comes after
+/// would read the path as the client sent it.
+pub(crate) fn normalize(uri: &Uri) -> Result<Option<Uri>, TooLong> {
     let path = uri.path();
     if !needs_work(path) {
-        return None;
+        return Ok(None);
     }
     let decoded = decode_safe(path);
     let mut segments: Vec<&str> = Vec::new();
@@ -38,9 +41,12 @@ pub(crate) fn normalize(uri: &Uri) -> Option<Uri> {
         out.push_str(query);
     }
     let mut parts = uri.clone().into_parts();
-    parts.path_and_query = Some(PathAndQuery::from_maybe_shared(out).ok()?);
-    Uri::from_parts(parts).ok()
+    parts.path_and_query = Some(PathAndQuery::from_maybe_shared(out).map_err(|_| TooLong)?);
+    Uri::from_parts(parts).map(Some).map_err(|_| TooLong)
 }
+
+#[derive(Debug)]
+pub(crate) struct TooLong;
 
 fn needs_work(path: &str) -> bool {
     let b = path.as_bytes();
@@ -96,7 +102,8 @@ mod tests {
 
     fn n(target: &str) -> String {
         let uri: Uri = target.parse().unwrap();
-        normalize(&uri).map_or_else(|| target.to_owned(), |u| u.to_string())
+        let normal = normalize(&uri).unwrap();
+        normal.map_or_else(|| target.to_owned(), |u| u.to_string())
     }
 
     #[test]

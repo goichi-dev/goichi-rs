@@ -144,11 +144,12 @@ mod byob {
 
 #[cfg(all(feature = "workers", target_family = "wasm"))]
 impl Native {
-    /// Asks for large pieces, as each one costs CPU. The length somebody announced only makes
-    /// the first piece smaller.
+    /// Asks for large pieces, as each one costs CPU, once a small one was full: the memory for a
+    /// piece is taken before anything arrives.
     async fn whole(self, limit: usize) -> Result<Bytes, ReadError> {
         use worker::js_sys::{Object, Reflect, Uint8Array, futures::JsFuture};
         use worker::wasm_bindgen::JsCast;
+        const FIRST: u32 = 16 << 10;
         const PIECE: u32 = 256 << 10;
         if self.len.is_some_and(|len| len > limit as u64) {
             return Err(ReadError::TooLarge);
@@ -160,8 +161,8 @@ impl Native {
         let reader = stream.reader(&options).map_err(broken)?;
         let mut all = Vec::new();
         let mut want = match self.len {
-            Some(len) if len < u64::from(PIECE) => len as u32 + 1,
-            _ => PIECE,
+            Some(len) if len < u64::from(FIRST) => len as u32 + 1,
+            _ => FIRST,
         };
         loop {
             let piece = reader.read_at_least(want, &Uint8Array::new_with_length(want));
@@ -180,7 +181,7 @@ impl Native {
             if got < want {
                 break;
             }
-            want = PIECE;
+            want = (want.max(FIRST) * 4).min(PIECE);
         }
         Ok(all.into())
     }

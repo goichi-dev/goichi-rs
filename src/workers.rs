@@ -44,6 +44,8 @@ pub use worker::web_sys::Response as WebResponse;
 extern "C" {
     #[wasm_bindgen(thread_local_v2, js_name = env)]
     static ENV: worker::Env;
+    #[wasm_bindgen(catch, js_name = waitUntil)]
+    fn wait_until(work: &Promise) -> std::result::Result<(), JsValue>;
 }
 
 #[wasm_bindgen]
@@ -51,6 +53,17 @@ extern "C" {
     type Files;
     #[wasm_bindgen(method, catch)]
     fn fetch(this: &Files, req: &web_sys::Request) -> std::result::Result<Promise, JsValue>;
+}
+
+/// `Context::wait_until` for what has no `Context`.
+#[cfg(feature = "httpclient")]
+pub(crate) fn keep(work: impl Future<Output = ()> + 'static) {
+    let work = worker::js_sys::futures::future_to_promise(async move {
+        work.await;
+        Ok(JsValue::UNDEFINED)
+    });
+    // Outside of an event it runs all the same, for as long as the runtime lets it.
+    let _ = wait_until(&work);
 }
 
 /// The variables, secrets and bindings of the Worker without a request, such as the key of a

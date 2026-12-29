@@ -18,10 +18,21 @@ pub fn known() -> Jwt {
     }))
 }
 
+/// Checks the token with a key set that takes two seconds to come.
+#[cfg(target_family = "wasm")]
+pub async fn slow_keyset(c: Context) -> Result<Response> {
+    static SET: OnceLock<Jwt> = OnceLock::new();
+    check(&SET, c).await
+}
+
 /// Checks the token with the key set of the first request.
 pub async fn keyset(c: Context) -> Result<Response> {
     static SET: OnceLock<Jwt> = OnceLock::new();
-    let jwt = SET.get_or_init(|| {
+    check(&SET, c).await
+}
+
+async fn check(set: &'static OnceLock<Jwt>, c: Context) -> Result<Response> {
+    let jwt = set.get_or_init(|| {
         let client = Client::new(Config {
             allow_networks: vec!["127.0.0.0/8".into()],
             ..Config::default()
