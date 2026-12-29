@@ -5,6 +5,8 @@ mod d1;
 mod keys;
 mod out;
 #[cfg(target_family = "wasm")]
+mod queue;
+#[cfg(target_family = "wasm")]
 mod r2;
 #[cfg(not(target_family = "wasm"))]
 mod upstream;

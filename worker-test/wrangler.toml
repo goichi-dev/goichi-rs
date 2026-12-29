@@ -15,6 +15,25 @@ database_id = "00000000-0000-0000-0000-000000000000"
 binding = "FILES"
 bucket_name = "goichi-rs-test"
 
+[[queues.producers]]
+binding = "JOBS"
+queue = "goichi-rs-jobs"
+
+[[queues.producers]]
+binding = "OTHER"
+queue = "goichi-rs-other"
+
+[[queues.consumers]]
+queue = "goichi-rs-jobs"
+max_batch_size = 10
+max_batch_timeout = 1
+max_retries = 2
+dead_letter_queue = "goichi-rs-other"
+
+[[queues.consumers]]
+queue = "goichi-rs-other"
+max_batch_timeout = 1
+
 [assets]
 directory = "files"
 binding = "ASSETS"

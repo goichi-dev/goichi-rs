@@ -236,6 +236,58 @@ PDF files get `Content-Security-Policy: sandbox`, so that HTML or SVG somebody u
 header on the answer for pages of your own. `get` reads up to 32 MiB into memory, `delete` takes any number of keys. Lists,
 parts of an object and uploads in parts are in `c.env()?.bucket("IMAGES")`.
 
+## Queues
+
+`workers::Queue` sends messages and `workers::consume` works through them:
+
+```rust
+use goichi::workers::{self, Job, Queue};
+use worker::MessageBatch;
+
+#[derive(Serialize, Deserialize)]
+struct Mail {
+    to: String,
+    order: i64,
+}
+
+async fn order(c: Context) -> Result<Response> {
+    // ...
+    Queue::of(&c, "MAILS")?.send(&Mail { to, order }).await?;
+    c.no_content()
+}
+
+async fn mail(env: Env, job: Job<Mail>) -> Result<()> {
+    // ...
+}
+
+#[event(queue)]
+async fn queue(batch: MessageBatch<()>, env: Env, _: worker::Context) -> worker::Result<()> {
+    workers::consume(&batch, |job| mail(env.clone(), job)).await;
+    Ok(())
+}
+```
+
+```toml
+[[queues.producers]]
+binding = "MAILS"
+queue = "my-mails"
+
+[[queues.consumers]]
+queue = "my-mails"
+max_retries = 3
+dead_letter_queue = "my-lost-mails"
+```
+
+The event needs the feature `queue` of the crate `worker`.
+
+Messages are worked through one after the other. An error has that message alone delivered again, up to `max_retries`
+times, after which it goes to the dead letter queue, or is gone without one. A message can arrive twice, so work that must not be done
+twice has to look at the message. `batch.queue()` tells several queues apart. A panic is not caught, so the rest of its batch can come again
+with it: return an error instead.
+
+A message is JSON of up to 127,900 bytes. Its integers must fit a number of JavaScript, up to 2^53: `send` refuses larger
+ones, which would arrive changed. Send those as strings.
+
 ## Passwords
 
 `workers::pbkdf2` and `workers::verify_pbkdf2` compute PBKDF2 with SHA-256 in the runtime, which takes far less CPU time than
