@@ -12,7 +12,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-goichi = { version = "0.0.21", features = ["workers"] }
+goichi = { version = "0.0.22", features = ["workers"] }
 worker = { version = "0.10", features = ["http"] }
 serde_json = "1"
 
@@ -25,9 +25,9 @@ opt-level = "s"
 ```rust
 use std::sync::LazyLock;
 
-use goichi::workers::Worker;
+use goichi::workers::{WebRequest, WebResponse, Worker};
 use goichi::{App, Context, Response, Result};
-use worker::{Env, HttpRequest, HttpResponse, event};
+use worker::{Env, event};
 
 static APP: LazyLock<Worker> = LazyLock::new(|| {
     let mut app = App::new();
@@ -46,7 +46,7 @@ fn start() {
 }
 
 #[event(fetch)]
-async fn fetch(req: HttpRequest, env: Env, ctx: worker::Context) -> worker::Result<HttpResponse> {
+async fn fetch(req: WebRequest, env: Env, ctx: worker::Context) -> worker::Result<WebResponse> {
     APP.fetch(req, env, ctx).await
 }
 ```
@@ -509,6 +509,20 @@ for the median request, 7 ms at most in 24 requests that came ten at a time. The
 `Worker::warm` in `#[event(start)]` matters for that: it sends one request through the app while the Worker starts, so
 that the code is compiled before the first client comes. Without it some first requests took up to 41 ms.
 Read `cpuTime` in `wrangler tail --format json` for yours; `wrangler dev` does not show it.
+
+What the other functions took there, as medians of 1 to 8 requests on the same day. Single requests took up to three times
+as long, mostly in the minutes after a deploy:
+
+| | CPU |
+|---|---|
+| a file from R2 or the static assets, 4 MB as well as 100 KB | 1 to 3 ms |
+| reading the body of a request | 1 ms up to 100 KB, 3 ms for 1 MB, 10 ms for 4 MB |
+| storing 1 MB in R2 | 2 ms |
+| a message to the browsers of a `Hub` | under 1 ms in the Durable Object |
+| a push notification | about 4 ms for each subscriber |
+
+A queue hands over up to ten messages in one event, and their CPU counts together: set `max_batch_size` for work that takes
+several milliseconds. Cloudflare cut off none of these, the longest of which took 60 ms, but the free plan promises 10 ms only.
 
 ## Tests
 

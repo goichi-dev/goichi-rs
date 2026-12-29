@@ -7,6 +7,13 @@ use std::time::Duration;
 use goichi::{App, Context, Cookie, Error, StatusCode};
 use serde_json::{Value, json};
 
+/// 2000 letters x.
+const PACKED: &[u8] = &[
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x0a, 0xab, 0xa8, 0x18, 0x05, 0xa3, 0x60,
+    0x14, 0x8c, 0x82, 0x51, 0x30, 0x0a, 0x46, 0xc1, 0x50, 0x07, 0x00, 0x7a, 0x65, 0x08, 0x29, 0xd0,
+    0x07, 0x00, 0x00,
+];
+
 pub type Seen = Arc<Mutex<Vec<String>>>;
 
 pub fn upstream(seen: Seen) -> App {
@@ -65,6 +72,14 @@ pub fn upstream(seen: Seen) -> App {
     app.get("/size/:n", |c: Context| async move {
         let n = c.param("n").and_then(|v| v.parse().ok()).unwrap_or(0);
         c.text("x".repeat(n))
+    });
+    app.get("/packed", |c: Context| async move {
+        let mut res = c
+            .status(StatusCode::OK)
+            .body("text/plain", PACKED.to_vec())?;
+        let value = "gzip".parse().map_err(|_| Error::internal("header"))?;
+        res.headers_mut().insert("content-encoding", value);
+        Ok(res)
     });
     app.get("/status/:code", |c: Context| async move {
         let code = c.param("code").and_then(|v| v.parse().ok()).unwrap_or(0);

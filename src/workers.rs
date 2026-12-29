@@ -4,13 +4,14 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
-use hyper::header::CONTENT_ENCODING;
-use hyper::{Request, Response};
-use worker::EncodeBody;
-use worker::js_sys::futures::spawn_local;
+use hyper::header::{CONTENT_ENCODING, CONTENT_LENGTH, HeaderName, HeaderValue};
+use hyper::{HeaderMap, Request, StatusCode, Version};
+use worker::js_sys::futures::{JsFuture, spawn_local};
+use worker::js_sys::{Promise, Reflect, Uint8Array};
 use worker::send::SendFuture;
-use worker::wasm_bindgen;
 use worker::wasm_bindgen::prelude::wasm_bindgen;
+use worker::wasm_bindgen::{self, JsCast, JsValue};
+use worker::{EncodeBody, ResponseBody, web_sys};
 
 use crate::app::{RemoteAddr, Server};
 use crate::chain::Found;
@@ -34,11 +35,22 @@ pub use password::{pbkdf2, verify_pbkdf2};
 pub use queue::{Job, Queue, consume};
 
 pub use worker;
+/// What `#[event(fetch)]` is given: a request of the runtime.
+pub use worker::web_sys::Request as WebRequest;
+/// What `#[event(fetch)]` gives back: an answer of the runtime.
+pub use worker::web_sys::Response as WebResponse;
 
 #[wasm_bindgen(module = "cloudflare:workers")]
 extern "C" {
     #[wasm_bindgen(thread_local_v2, js_name = env)]
     static ENV: worker::Env;
+}
+
+#[wasm_bindgen]
+extern "C" {
+    type Files;
+    #[wasm_bindgen(method, catch)]
+    fn fetch(this: &Files, req: &web_sys::Request) -> std::result::Result<Promise, JsValue>;
 }
 
 /// The variables, secrets and bindings of the Worker without a request, such as the key of a
@@ -80,14 +92,15 @@ impl Worker {
     }
 
     /// Answers one request. Handlers get the bindings of the Worker with
-    /// `Context::env`.
+    /// `Context::env`. The answer is one of the runtime, so that a file of R2 or of the static
+    /// assets is sent without passing through the program.
     pub async fn fetch(
         &self,
-        req: worker::HttpRequest,
+        req: WebRequest,
         env: worker::Env,
         ctx: worker::Context,
-    ) -> worker::Result<worker::HttpResponse> {
-        let mut req = req.map(|body| Inbound::new(Body::new(body)));
+    ) -> worker::Result<WebResponse> {
+        let mut req = request(&req)?;
         let peer = req
             .headers()
             .get("cf-connecting-ip")
@@ -99,19 +112,29 @@ impl Worker {
         req.extensions_mut().insert(Arc::new(ctx));
         let res = self.0.handle(req, ConnState::new()).await;
         let (mut parts, body) = res.into_parts();
-        if parts.headers.contains_key(CONTENT_ENCODING)
-            && parts.extensions.get::<EncodeBody>().is_none()
-        {
-            parts.extensions.insert(EncodeBody::Manual);
-        }
-        let body = match body.buffered() {
-            Some(bytes) if bytes.is_empty() => worker::Body::empty(),
-            Some(bytes) => worker::Body::from_stream(futures_util::stream::once(async move {
-                Ok::<_, std::convert::Infallible>(bytes)
-            }))?,
-            None => worker::Body::from_stream(http_body_util::BodyDataStream::new(body))?,
+        let encode = match parts.extensions.remove::<EncodeBody>() {
+            None if parts.headers.contains_key(CONTENT_ENCODING) => EncodeBody::Manual,
+            set => set.unwrap_or(EncodeBody::Automatic),
         };
-        Ok(Response::from_parts(parts, body))
+        let headers = web_headers(&parts.headers)?;
+        let mut init = worker::ResponseBuilder::new()
+            .with_status(parts.status.as_u16())
+            .with_headers(worker::Headers(headers))
+            .with_encode_body(encode);
+        if let Some(socket) = parts.extensions.remove::<worker::WebSocket>() {
+            init = init.with_websocket(socket);
+        }
+        let init = init.into();
+        Ok(match body.into_native()? {
+            ResponseBody::Empty => web_sys::Response::new_with_opt_str_and_init(None, &init),
+            ResponseBody::Body(bytes) => {
+                let bytes = Uint8Array::from(&*bytes);
+                web_sys::Response::new_with_opt_buffer_source_and_init(Some(&bytes), &init)
+            }
+            ResponseBody::Stream(stream) => {
+                web_sys::Response::new_with_opt_readable_stream_and_init(Some(&stream), &init)
+            }
+        }?)
     }
 }
 
@@ -158,16 +181,85 @@ impl Context {
 /// A method other than `GET` and `HEAD` is answered `404`.
 pub async fn assets(c: Context, binding: &str) -> Result<crate::Response> {
     if ![hyper::Method::GET, hyper::Method::HEAD].contains(c.method()) {
-        return Err(Error::new(hyper::StatusCode::NOT_FOUND, "not found"));
+        return Err(Error::new(StatusCode::NOT_FOUND, "not found"));
     }
     let files = c.env()?.assets(binding)?;
-    let mut req = c.into_request()?.map(|_| Body::empty());
-    req.extensions_mut().insert(worker::RequestRedirect::Manual);
-    let res = SendFuture::new(files.fetch_request(req)).await?;
-    let mut res = res.map(Body::new);
+    let init = web_sys::RequestInit::new();
+    init.set_method(c.method().as_str());
+    init.set_headers(web_headers(c.headers())?.as_ref());
+    init.set_redirect(web_sys::RequestRedirect::Manual);
+    let req = WebRequest::new_with_str_and_init(&c.uri().to_string(), &init);
+    let req = req.map_err(worker::Error::from)?;
+    let answer = SendFuture::new(async move {
+        let files = JsValue::from(files).unchecked_into::<Files>();
+        JsFuture::from(files.fetch(&req)?).await
+    });
+    let answer = answer.await.map_err(worker::Error::from)?;
+    let answer: web_sys::Response = answer.dyn_into().map_err(worker::Error::from)?;
+    let mut res = self::answer(&answer)?;
     res.extensions_mut().insert(Found);
     res.extensions_mut().insert(EncodeBody::Automatic);
     Ok(res)
+}
+
+/// A request of the runtime. Its body stays there until something reads it.
+fn request(from: &WebRequest) -> worker::Result<Request<Inbound>> {
+    let mut req = Request::builder()
+        .method(&*from.method())
+        .uri(from.url())
+        .extension(worker::AbortSignal::from(from.signal()));
+    if let Some(cf) = worker::Request::from(Clone::clone(from)).cf() {
+        let of = |from: &JsValue, name: &str| Reflect::get(from, &name.into()).unwrap_or_default();
+        let protocol = of(&of(from.as_ref(), "cf"), "httpProtocol");
+        let version = match protocol.as_string().as_deref() {
+            Some("HTTP/1.0") => Version::HTTP_10,
+            Some("HTTP/2") => Version::HTTP_2,
+            Some("HTTP/3") => Version::HTTP_3,
+            _ => Version::HTTP_11,
+        };
+        req = req.version(version).extension(cf.clone());
+    }
+    let mut req = req.body(())?;
+    *req.headers_mut() = headers(from.headers())?;
+    let len = length(req.headers());
+    let body = from.body().map(|stream| Body::native(stream, len));
+    Ok(req.map(|()| Inbound::new(body.unwrap_or_default())))
+}
+
+/// An answer of the runtime, whose body stays there until something reads it.
+pub(crate) fn answer(from: &WebResponse) -> worker::Result<crate::Response> {
+    let headers = headers(from.headers())?;
+    // The runtime unpacks a body, so its length is not the one the server gave.
+    let len = length(&headers).filter(|_| !headers.contains_key(CONTENT_ENCODING));
+    let body = from.body().map(|stream| Body::native(stream, len));
+    let mut res = crate::Response::new(body.unwrap_or_default());
+    *res.status_mut() = StatusCode::from_u16(from.status())?;
+    *res.headers_mut() = headers;
+    Ok(res)
+}
+
+fn headers(from: web_sys::Headers) -> worker::Result<HeaderMap> {
+    let mut headers = HeaderMap::new();
+    for (name, value) in worker::Headers(from).entries() {
+        headers.append(
+            HeaderName::from_bytes(name.as_bytes())?,
+            HeaderValue::from_bytes(value.as_bytes())?,
+        );
+    }
+    Ok(headers)
+}
+
+fn web_headers(from: &HeaderMap) -> worker::Result<web_sys::Headers> {
+    let headers = web_sys::Headers::new()?;
+    for (name, value) in from {
+        let value = std::str::from_utf8(value.as_bytes()).map_err(|err| err.to_string())?;
+        headers.append(name.as_str(), value)?;
+    }
+    Ok(headers)
+}
+
+fn length(headers: &HeaderMap) -> Option<u64> {
+    headers.get(CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
 }
 
 impl From<worker::Error> for Error {

@@ -1,5 +1,5 @@
 use goichi::workers::Bucket;
-use goichi::{App, Context, Error, Response, Result, StatusCode};
+use goichi::{App, Body, Context, Error, Response, Result, StatusCode};
 use serde_json::json;
 use worker::HttpMetadata;
 
@@ -84,6 +84,9 @@ pub fn routes(app: &mut App) {
         .get("/worker/r2/read", read)
         .get("/worker/r2/many", delete_many)
         .get("/worker/r2/foreign", foreign)
+        .get("/worker/r2/through", |c: Context| async move {
+            Ok(send(c).await?.map(Body::new))
+        })
         .get("/worker/r2/none", |c: Context| async move {
             Bucket::of(&c, "NO_SUCH_BINDING")?.send(&c, "a").await
         })

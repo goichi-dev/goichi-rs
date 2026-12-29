@@ -4,9 +4,9 @@ use std::time::Duration;
 use goichi::Context;
 use goichi::httpclient::{Client, Config};
 use goichi::middleware::Logger;
-use goichi::workers::{self, RateLimiter, Worker};
+use goichi::workers::{self, RateLimiter, WebRequest, WebResponse, Worker};
 use serde_json::json;
-use worker::{Env, HttpRequest, HttpResponse, ScheduleContext, ScheduledEvent, event};
+use worker::{Env, ScheduleContext, ScheduledEvent, event};
 
 use crate::sleep;
 
@@ -105,7 +105,7 @@ fn start() {
 }
 
 #[event(fetch)]
-async fn fetch(req: HttpRequest, env: Env, ctx: worker::Context) -> worker::Result<HttpResponse> {
+async fn fetch(req: WebRequest, env: Env, ctx: worker::Context) -> worker::Result<WebResponse> {
     APP.fetch(req, env, ctx).await
 }
 

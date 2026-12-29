@@ -14,6 +14,7 @@ use worker::web_sys;
 use super::rules::{Rules, canonical_host};
 use super::target::{self, Target};
 use super::{Config, Error, ErrorKind, takes_body};
+use crate::Body;
 
 pub(super) struct Transport {
     rules: Rules,
@@ -38,7 +39,7 @@ impl Transport {
         &'a self,
         target: &'a Target,
         req: Request<Full<Bytes>>,
-    ) -> impl Future<Output = Result<(Response<worker::Body>, Abort), Error>> + Send + 'a {
+    ) -> impl Future<Output = Result<(Response<Body>, Abort), Error>> + Send + 'a {
         SendFuture::new(async move {
             let broken = |_: JsValue| Error::new(ErrorKind::Connection, "the connection broke");
             let (parts, body) = req.into_parts();
@@ -61,8 +62,8 @@ impl Transport {
             let answer = JsFuture::from(global.fetch_with_request(&request))
                 .await
                 .map_err(broken)?;
-            let answer = answer.dyn_into().map_err(broken)?;
-            let answer = worker::response_from_wasm(answer)
+            let answer: web_sys::Response = answer.dyn_into().map_err(broken)?;
+            let answer = crate::workers::answer(&answer)
                 .map_err(|_| Error::new(ErrorKind::Connection, "the answer is malformed"))?;
             Ok((answer, abort))
         })

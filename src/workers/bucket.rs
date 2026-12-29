@@ -151,7 +151,7 @@ impl Bucket {
             } else if let Some(body) = object.body()
                 && let worker::ResponseBody::Stream(stream) = body.response_body()?
             {
-                *res.body_mut() = Body::new(worker::Body::new(stream));
+                *res.body_mut() = Body::native(stream, None);
             }
             *res.headers_mut() = headers;
             Ok(res)

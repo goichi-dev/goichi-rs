@@ -6,6 +6,12 @@ changes are in [its changelog](https://github.com/goichi-dev/goichi-rs/blob/mast
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-29
+
+### Changed
+
+- Needs goichi 0.0.22.
+
 ## [0.0.2] - 2026-12-29
 
 ### Changed
