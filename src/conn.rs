@@ -157,6 +157,9 @@ impl ConnState {
 
     /// Resolves when the connection has had all the requests it may have.
     pub(crate) async fn used_up(&self) {
+        if self.limits.requests.is_none() {
+            return std::future::pending().await;
+        }
         self.used_up.notified().await;
     }
 

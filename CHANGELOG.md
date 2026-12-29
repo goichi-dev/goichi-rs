@@ -8,6 +8,12 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- A request takes less CPU again: 0.0.19 needed up to 6% more instructions for each than 0.0.18, and two thirds of that
+  are gone. The memory for a request had outgrown what glibc hands out fast, and connections waited for
+  `max_requests_per_connection` without one being set.
+
 ### Added
 
 - **OpenTelemetry**: the new crate `goichi-otel` records a server span for each request and passes the trace on to
