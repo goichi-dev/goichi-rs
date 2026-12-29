@@ -2,6 +2,8 @@
 //! `wrangler dev` runs on this machine. Needs `npm ci --ignore-scripts` here and
 //! `worker-build` on the PATH.
 
+mod push;
+
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -1315,6 +1317,91 @@ fn wakes_a_sleeping_room(s: &Servers, sleeper: &mut Socket, since: Instant) {
     check!(got == "1", "a connection of a room that slept: {got}");
 }
 
+fn pushes(s: &Servers) {
+    let browser = push::Browser::new();
+    let service = format!("http://{}", s.upstream);
+    let take = || -> Vec<serde_json::Value> {
+        let mut seen = s.seen.lock().unwrap();
+        let all = seen.iter().filter_map(|n| n.strip_prefix("push "));
+        let all = all.map(|n| serde_json::from_str(n).unwrap()).collect();
+        seen.retain(|n| !n.starts_with("push "));
+        all
+    };
+    for (name, addr) in [("server", s.native), ("worker", s.worker)] {
+        let push = |endpoint: &str, more: serde_json::Value| {
+            let mut push = serde_json::json!({ "to": browser.subscription(endpoint), "body": "" });
+            for (key, value) in more.as_object().unwrap() {
+                push[key] = value.clone();
+            }
+            let r = send(addr, "POST", "/push", push.to_string().as_bytes(), &[JSON]);
+            format!("{} {}", r.code, r.text())
+        };
+        let largest = "ก".repeat(1331);
+        for body in ["", r#"{"title":"ออเดอร์ใหม่"}"#, &largest] {
+            let more = serde_json::json!({ "body": body, "ttl": 300, "topic": "ticket-1_A" });
+            let said = push(&format!("{service}/push/201"), more);
+            check!(said == "200 sent", "{name}: push: {said}");
+            for p in take() {
+                let data: Vec<u8> = serde_json::from_value(p["body"].clone()).unwrap();
+                let text = browser.open(&data);
+                check!(text.as_deref() == Ok(body), "{name}: reads {text:?}");
+                let h = &p["headers"];
+                let rest = [&h[1], &h[2], &h[3], &h[4]];
+                check!(
+                    rest == ["300", "high", "ticket-1_A", "aes128gcm"],
+                    "{name}: {h}"
+                );
+                let claims = push::claims(h[0].as_str().unwrap()).unwrap_or_default();
+                let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+                let left = claims["exp"].as_u64().unwrap_or(0).saturating_sub(now);
+                check!(
+                    claims["aud"] == service.as_str()
+                        && claims["sub"] == "mailto:admin@example.com"
+                        && (3600..=86_400).contains(&left),
+                    "{name}: claims {claims}"
+                );
+            }
+        }
+        for (code, want) in [
+            (404, "gone"),
+            (410, "gone"),
+            (302, "refused 302 said"),
+            (429, "refused 429 said"),
+            (500, "refused 500 said"),
+        ] {
+            let said = push(&format!("{service}/push/{code}"), serde_json::json!({}));
+            check!(said == format!("200 {want}"), "{name}: {code}: {said}");
+        }
+        let refused = take().len();
+        check!(refused == 5, "{name}: {refused} requests for 5 messages");
+        for endpoint in [
+            "http://push.example.com/a",
+            "https://10.0.0.1/",
+            "https://169.254.169.254/latest",
+            "http://user@127.0.0.1/",
+        ] {
+            let said = push(endpoint, serde_json::json!({}));
+            check!(said.starts_with("200 error"), "{name}: {endpoint}: {said}");
+        }
+        for more in [
+            serde_json::json!({ "body": "x".repeat(3994) }),
+            serde_json::json!({ "topic": "a b" }),
+            serde_json::json!({ "topic": "" }),
+        ] {
+            let said = push(&format!("{service}/push/201"), more);
+            check!(said.starts_with("200 error"), "{name}: {said}");
+        }
+        check!(take().is_empty(), "{name}: what is refused was sent");
+        let began = Instant::now();
+        push(
+            &format!("{service}/push/201"),
+            serde_json::json!({ "times": 50 }),
+        );
+        println!("{name}: 50 messages in {:?}", began.elapsed());
+        check!(take().len() == 50, "{name}: not 50 messages");
+    }
+}
+
 fn checks_public_keys(s: &Servers) {
     let v: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/jwt/vectors.json")).unwrap();
@@ -1491,6 +1578,7 @@ fn main() {
         keeps_files_in_r2(&servers);
         works_through_queues(&servers);
         connects_browsers(&servers);
+        pushes(&servers);
         wakes_a_sleeping_room(&servers, &mut sleeper, since);
         hashes_passwords(&servers);
         checks_public_keys(&servers);

@@ -26,8 +26,8 @@
 
 #[cfg(not(target_family = "wasm"))]
 mod dial;
-mod rules;
-mod target;
+pub(crate) mod rules;
+pub(crate) mod target;
 #[cfg_attr(target_family = "wasm", path = "transport_worker.rs")]
 mod transport;
 

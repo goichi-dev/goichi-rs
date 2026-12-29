@@ -17,7 +17,7 @@ harness = false
 [dependencies]
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
-goichi = { path = "..", features = ["d1", "graphql", "httpclient", "hub", "jwt-keys"] }
+goichi = { path = "..", features = ["d1", "graphql", "httpclient", "hub", "jwt-keys", "webpush"] }
 async-graphql = { version = "7.2.1", default-features = false }
 http-body = "1.1.0"
 http-body-util = "0.1.5"
@@ -27,6 +27,13 @@ serde_json = "1.0.157"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "time"] }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
+base64 = "0.23.1"
+hmac = "0.13.0"
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdh", "ecdsa"] }
+sha2 = "0.11.3"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 worker = { version = "0.10.0", features = ["http", "queue"] }
