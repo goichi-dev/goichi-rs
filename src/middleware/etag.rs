@@ -78,7 +78,7 @@ impl Middleware for ETag {
     }
 }
 
-fn matches(held: &[HeaderValue], answer: &HeaderMap) -> bool {
+pub(crate) fn matches(held: &[HeaderValue], answer: &HeaderMap) -> bool {
     let Some(tag) = answer.get(ETAG) else {
         return false;
     };

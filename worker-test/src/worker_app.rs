@@ -77,6 +77,7 @@ static APP: LazyLock<Worker> = LazyLock::new(|| {
         |c: Context| async move { c.text("ok") },
     )
     .wrap(RateLimiter::new("NO_SUCH_BINDING"));
+    crate::r2::routes(&mut app);
     app.get("/worker/password", password)
         .any("/worker/files/*rest", |c: Context| {
             workers::assets(c, "ASSETS")

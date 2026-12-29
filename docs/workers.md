@@ -201,6 +201,41 @@ app.not_found(|c: Context| async move {
 });
 ```
 
+## Files in R2
+
+`workers::Bucket` keeps files in a bucket of Cloudflare R2:
+
+```toml
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "my-images"
+```
+
+```rust
+use goichi::workers::Bucket;
+
+async fn upload(mut c: Context) -> Result<Response> {
+    let kind = c.header("content-type").unwrap_or_default().to_owned();
+    if !["image/jpeg", "image/png"].contains(&kind.as_str()) {
+        return Err(Error::bad_request("send a JPEG or a PNG"));
+    }
+    let key = format!("images/{}", c.param("name").unwrap_or_default());
+    let data = c.body().await?;
+    Bucket::of(&c, "IMAGES")?.put(&key, data, &kind).await?;
+    c.no_content()
+}
+
+async fn image(c: Context) -> Result<Response> {
+    let key = format!("images/{}", c.param("name").unwrap_or_default());
+    Bucket::of(&c, "IMAGES")?.send(&c, &key).await
+}
+```
+
+`send` answers `404` without an object and `304` when the client has it already, and does not read the file into memory. All but
+PDF files get `Content-Security-Policy: sandbox`, so that HTML or SVG somebody uploaded runs no scripts on your site; set the
+header on the answer for pages of your own. `get` reads up to 32 MiB into memory, `delete` takes any number of keys. Lists,
+parts of an object and uploads in parts are in `c.env()?.bucket("IMAGES")`.
+
 ## Passwords
 
 `workers::pbkdf2` and `workers::verify_pbkdf2` compute PBKDF2 with SHA-256 in the runtime, which takes far less CPU time than

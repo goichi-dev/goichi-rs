@@ -32,6 +32,8 @@ pub use compress::Compress;
 pub use cors::Cors;
 pub use csrf::Csrf;
 pub use etag::ETag;
+#[cfg(all(feature = "workers", target_family = "wasm"))]
+pub(crate) use etag::matches as etag_matches;
 pub use favicon::Favicon;
 pub use idempotency::{Idempotency, IdempotencyStore, Reserved};
 #[cfg(feature = "jwt-keys")]
