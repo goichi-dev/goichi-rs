@@ -430,7 +430,7 @@ fn believes_the_runtime_only(s: &Servers) {
     }
     let env = get(s.worker, "/worker/env", &[]);
     check!(
-        env.text() == r#"{"known":true,"unknown":true}"#,
+        env.text() == r#"{"early":true,"known":true,"unknown":true}"#,
         "the bindings: {}",
         env.text()
     );

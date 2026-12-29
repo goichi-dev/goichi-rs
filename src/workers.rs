@@ -9,6 +9,8 @@ use hyper::{Request, Response};
 use worker::EncodeBody;
 use worker::js_sys::futures::spawn_local;
 use worker::send::SendFuture;
+use worker::wasm_bindgen;
+use worker::wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::app::{RemoteAddr, Server};
 use crate::chain::Found;
@@ -32,6 +34,28 @@ pub use password::{pbkdf2, verify_pbkdf2};
 pub use queue::{Job, Queue, consume};
 
 pub use worker;
+
+#[wasm_bindgen(module = "cloudflare:workers")]
+extern "C" {
+    #[wasm_bindgen(thread_local_v2, js_name = env)]
+    static ENV: worker::Env;
+}
+
+/// The variables, secrets and bindings of the Worker without a request, such as the key of a
+/// [`Jwt`](crate::middleware::Jwt) while the app is built. Bindings such as a database can be
+/// used only in an event.
+///
+/// ```ignore
+/// static APP: LazyLock<Worker> = LazyLock::new(|| {
+///     let secret = workers::env().secret("JWT_SECRET").expect("set JWT_SECRET");
+///     let mut app = App::new();
+///     app.wrap(Jwt::new(secret.to_string()));
+///     app.into_worker()
+/// });
+/// ```
+pub fn env() -> worker::Env {
+    ENV.with(Clone::clone)
+}
 
 /// An app that is ready to answer the requests of a Worker.
 pub struct Worker(Arc<Server>);

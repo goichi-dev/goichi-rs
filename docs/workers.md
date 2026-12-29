@@ -83,6 +83,21 @@ async fn greeting(c: Context) -> Result<Response> {
 }
 ```
 
+`workers::env` has them without a request, for what an app needs while it is built. That is before the first request, so the
+database and the other bindings cannot be called there:
+
+```rust
+static APP: LazyLock<Worker> = LazyLock::new(|| {
+    let secret = workers::env().secret("JWT_SECRET").expect("set JWT_SECRET");
+    let mut app = App::new();
+    app.group("/api").wrap(Jwt::new(secret.to_string()));
+    // ...
+    app.into_worker()
+});
+```
+
+Without the secret this Worker answers no request: set it with `wrangler secret put`, and in `.dev.vars` for `wrangler dev`.
+
 The futures of the crate `worker` are not `Send`, and those of a handler must be. Wrap what waits for a binding in
 `worker::send::SendFuture::new(async { .. })`; a Worker has one thread, so nothing is lost by it.
 
