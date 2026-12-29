@@ -17,6 +17,12 @@ While the version is `0.0.x`, any release may contain breaking changes.
 - `Error::of` gives a middleware the error a response was made from, with the message the client does not get.
 - `TrustedProxies` finds the address of the client behind the reverse proxies you name, as `RateLimit` does.
 
+### Fixed
+
+- A request takes less CPU again: 0.0.19 needed up to 6% more instructions for each than 0.0.18, and two thirds of that
+  are gone. The memory for a request had outgrown what glibc hands out fast, and connections waited for
+  `max_requests_per_connection` without one being set.
+
 ## [0.0.19] - 2026-12-28
 
 ### Added
