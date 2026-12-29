@@ -15,8 +15,8 @@ use bytes::Bytes;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use hyper::StatusCode;
 use hyper::header::{
-    CONNECTION, HOST, HeaderValue, ORIGIN, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY,
-    SEC_WEBSOCKET_VERSION, UPGRADE,
+    CONNECTION, HeaderValue, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION,
+    UPGRADE,
 };
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
@@ -281,7 +281,8 @@ fn handshake(c: &Context) -> std::result::Result<String, Response> {
             .insert(SEC_WEBSOCKET_VERSION, HeaderValue::from_static("13"));
         return Err(res);
     }
-    if !origin_allowed(c) {
+    let listed = c.get::<Origins>().map_or(&[][..], |o| &o.0);
+    if !crate::origin::allowed(c, listed) {
         return Err(json_error(StatusCode::FORBIDDEN, "origin not allowed"));
     }
     match c.header(SEC_WEBSOCKET_KEY.as_str()) {
@@ -291,27 +292,6 @@ fn handshake(c: &Context) -> std::result::Result<String, Response> {
             "missing sec-websocket-key",
         )),
     }
-}
-
-/// Browsers send the cookies of this site, and reach servers only the user can
-/// reach, for a WebSocket any page opens. Clients that are not browsers send no
-/// `Origin`.
-fn origin_allowed(c: &Context) -> bool {
-    let listed = c.get::<Origins>().map_or(&[][..], |o| &o.0);
-    c.headers().get_all(ORIGIN).iter().all(|origin| {
-        let Ok(origin) = origin.to_str() else {
-            return false;
-        };
-        if !listed.is_empty() {
-            return listed
-                .iter()
-                .any(|o| o == "*" || o.eq_ignore_ascii_case(origin));
-        }
-        match (origin.split_once("://"), c.header(HOST.as_str())) {
-            (Some((_, from)), Some(host)) => from.eq_ignore_ascii_case(host),
-            _ => false,
-        }
-    })
 }
 
 fn upgrade_required() -> Response {

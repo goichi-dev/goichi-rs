@@ -2,6 +2,8 @@
 
 #[cfg(target_family = "wasm")]
 mod d1;
+#[cfg(target_family = "wasm")]
+mod hub;
 mod keys;
 mod out;
 #[cfg(target_family = "wasm")]

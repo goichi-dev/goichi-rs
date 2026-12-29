@@ -10,6 +10,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ### Added
 
+- `workers::Hub`, behind the feature `hub`, keeps WebSockets open in a Durable Object that sleeps between messages, and
+  sends to all of them or to those with a tag.
 - `workers::Queue` sends messages to a queue of Cloudflare, and `workers::consume` works through them, each delivered again
   on its own when it fails.
 - `workers::Bucket` stores, reads, deletes and sends files in a bucket of Cloudflare R2.

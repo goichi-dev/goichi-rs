@@ -15,6 +15,14 @@ database_id = "00000000-0000-0000-0000-000000000000"
 binding = "FILES"
 bucket_name = "goichi-rs-test"
 
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "GoichiHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GoichiHub"]
+
 [[queues.producers]]
 binding = "JOBS"
 queue = "goichi-rs-jobs"

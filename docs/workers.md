@@ -301,6 +301,50 @@ let hash = workers::pbkdf2(password.as_bytes(), &salt, 100_000).await?;
 let same = workers::verify_pbkdf2(tried.as_bytes(), &salt, 100_000, &hash).await?;
 ```
 
+## Messages to browsers
+
+`workers::Hub` (feature `hub`) keeps WebSockets open and sends to them from any request, cron run or queue:
+
+```rust
+use goichi::workers::{Connection, Hub};
+
+async fn live(c: Context) -> Result<Response> {
+    let user = signed_in(&c)?;
+    let connection = Connection::new()
+        .tags(["staff".to_owned(), format!("user-{}", user.id)])
+        .until(user.exp);
+    Hub::of(&c, "HUB", "shop")?.connect(&c, connection).await
+}
+
+async fn order(c: Context) -> Result<Response> {
+    // ...
+    Hub::of(&c, "HUB", "shop")?
+        .send(["staff"], &json!({ "event": "order", "id": id }))
+        .await?;
+    c.no_content()
+}
+```
+
+```toml
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "GoichiHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GoichiHub"]
+```
+
+A room is one Durable Object that all of its messages go through. It sleeps while nothing is sent, with its
+connections open. Browsers reach a room by the route you give them only: check who asks before `connect`, and take the
+tags from what you know about the user, not from the request. A page of any site can open a WebSocket with the cookies of
+yours, so only pages of the request's own host may connect unless you list others.
+
+What a browser sends is dropped, but for the text `ping`, which the room answers `pong` without waking up. A browser that
+was away has missed what was sent meanwhile, so load the state again after every connect. A connection that has expired
+gets no message and is closed with the code `4001` when the next one would be sent on it; one that `disconnect` closes gets
+the same code.
+
 ## Queries to D1
 
 The feature `d1` (it includes `workers`) adds `goichi::d1`. You write the SQL; values go in with `bind`, and rows come back
