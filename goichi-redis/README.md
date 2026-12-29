@@ -24,7 +24,7 @@ and messages. Redis expires every key by itself.
 ```toml
 [dependencies]
 goichi = "0.0.23"
-goichi-redis = "0.0.14"
+goichi-redis = "0.0.15"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -79,7 +79,7 @@ With the feature `sentinel` the stores and the `Broker` follow a failover. Give
 them a `sentinel::Connection`:
 
 ```toml
-goichi-redis = { version = "0.0.14", features = ["sentinel"] }
+goichi-redis = { version = "0.0.15", features = ["sentinel"] }
 ```
 
 ```rust

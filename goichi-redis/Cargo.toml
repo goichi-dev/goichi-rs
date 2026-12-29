@@ -1,6 +1,6 @@
 [package]
 name = "goichi-redis"
-version = "0.0.14"
+version = "0.0.15"
 edition = "2024"
 rust-version = "1.89"
 description = "Redis stores for goichi: rate limits, sessions, cache, idempotency keys and pub/sub, shared with goichi (Go)"
