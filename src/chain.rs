@@ -170,7 +170,9 @@ pub(crate) fn answer_error(on_error: &OnError, mut res: Response) -> Response {
     let Some(Refusal(err)) = res.extensions_mut().remove() else {
         return res;
     };
-    let mut own = match std::panic::catch_unwind(AssertUnwindSafe(|| on_error(&err))) {
+    let own = std::panic::catch_unwind(AssertUnwindSafe(|| on_error(&err)));
+    res.extensions_mut().insert(Answered(err));
+    let mut own = match own {
         Ok(Ok(own)) => own,
         Ok(Err(err)) => {
             crate::rt::log_line!("goichi: App::on_error: {}", err.to_string().escape_debug());
@@ -190,7 +192,6 @@ pub(crate) fn answer_error(on_error: &OnError, mut res: Response) -> Response {
         }
     }
     own.extensions_mut().extend(parts.extensions);
-    own.extensions_mut().insert(Answered(err));
     if own.status().is_success() {
         own.extensions_mut().insert(Failed);
     }
