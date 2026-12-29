@@ -39,12 +39,15 @@ async fn password(c: Context) -> goichi::Result<goichi::Response> {
 static APP: LazyLock<Worker> = LazyLock::new(|| {
     let mut app = crate::app();
     app.wrap(Logger::new());
-    app.get("/worker/env", |c: Context| async move {
+    let early = workers::env().var("SECRET").map(|v| v.to_string());
+    let early = early.is_ok_and(|v| v == "kept-from-clients");
+    app.get("/worker/env", move |c: Context| async move {
         let env = c.env()?;
         let var = |name| env.var(name).ok().map(|v| v.to_string());
         c.json(&json!({
             "known": var("SECRET").as_deref() == Some("kept-from-clients"),
-            "unknown": var("NONE").is_none(),
+            "unknown": var("NONE").is_none() && workers::env().var("NONE").is_err(),
+            "early": early,
         }))
     })
     .get("/worker/d1", crate::d1::check)

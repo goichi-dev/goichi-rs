@@ -8,10 +8,13 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.21] - 2026-12-29
+
 ### Added
 
 - `webpush`, behind the feature of the same name, sends Web Push notifications to browsers, from a server and from a
   Cloudflare Worker.
+- `workers::env` reads variables and secrets while the app is built, such as the key of `Jwt`.
 - `workers::Hub`, behind the feature `hub`, keeps WebSockets open in a Durable Object that sleeps between messages, and
   sends to all of them or to those with a tag.
 - `workers::Queue` sends messages to a queue of Cloudflare, and `workers::consume` works through them, each delivered again
