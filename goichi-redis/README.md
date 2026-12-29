@@ -107,6 +107,7 @@ let broker = pubsub::Broker::sentinel(conn);
   the gap. Messages sent during the failover are lost.
 - The app sends its Redis password to the address a Sentinel names. Give the
   Sentinels a password of their own, keep them out of reach of clients, or use TLS.
+- A Sentinel or a server that goes silent is left after a second.
 
 Give each app that shares a Redis database its own prefixes with `prefix`,
 none the start of another. While Redis fails or is slow, `RateLimit` counts

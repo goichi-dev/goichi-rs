@@ -290,7 +290,15 @@ async fn carries(from: &Hub, to: &mut Subscription) {
     }
 }
 
-async fn follows(kill: bool) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum How {
+    Killed,
+    Asked,
+    #[cfg(unix)]
+    Frozen,
+}
+
+async fn follows(how: How) {
     let Some(mut c) = Cluster::start().await else {
         return;
     };
@@ -329,10 +337,18 @@ async fn follows(kill: bool) {
     let old = c.redis[0];
     c.synced(old).await;
     let start = Instant::now();
-    if kill {
-        c.kill(old);
-    } else {
-        c.failover().await;
+    match how {
+        How::Killed => c.kill(old),
+        How::Asked => c.failover().await,
+        // A machine that is gone answers nothing, not even that a port is closed.
+        #[cfg(unix)]
+        How::Frozen => {
+            for port in [old, c.sentinels.remove(0)] {
+                let pid = c.nodes[&port].id().to_string();
+                let stop = Command::new("kill").args(["-STOP", &pid]).status();
+                assert!(stop.unwrap().success());
+            }
+        }
     }
     let mut failed = 0;
     loop {
@@ -356,7 +372,7 @@ async fn follows(kill: bool) {
         sleep(Duration::from_millis(20)).await;
     }
     eprintln!(
-        "killed {kill}: writes work after {:?}, {failed} failed",
+        "{how:?}: writes work after {:?}, {failed} failed",
         start.elapsed()
     );
 
@@ -374,19 +390,25 @@ async fn follows(kill: bool) {
     carries(&a, &mut on_b).await;
     carries(&b, &mut on_a).await;
     eprintln!(
-        "killed {kill}: messages pass both ways after {:?}",
+        "{how:?}: messages pass both ways after {:?}",
         start.elapsed()
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stores_and_broker_follow_a_killed_master() {
-    follows(true).await;
+    follows(How::Killed).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stores_and_broker_follow_a_failover_that_was_asked_for() {
-    follows(false).await;
+    follows(How::Asked).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn stores_and_broker_follow_when_a_machine_freezes() {
+    follows(How::Frozen).await;
 }
 
 /// An old master that no Sentinel can reach goes on as a master. Neither the
