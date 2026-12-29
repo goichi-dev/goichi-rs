@@ -535,6 +535,7 @@ async fn a_user_with_few_rights_is_enough() {
         "+psubscribe",
         "+punsubscribe",
         "+ping",
+        "+role",
     ];
     follows_with(How::Asked, false, Some(("app", &rules))).await;
 }

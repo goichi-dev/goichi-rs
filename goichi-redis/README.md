@@ -121,6 +121,11 @@ let broker = pubsub::Broker::sentinel(conn);
 - The app sends its Redis password to the address a Sentinel names. Give the
   Sentinels a password of their own, keep them out of reach of clients, or use TLS.
 - A Sentinel or a server that goes silent is left after a second.
+- A Redis user of its own for the app must be allowed `ROLE`, with which the client makes
+  sure that it is at a master. This is enough for the stores and the `Broker`:
+  `+get +set +del +incr +pttl +pexpire +eval +evalsha +script|load +publish +psubscribe
+  +punsubscribe +ping +role`, on the keys and channels of the prefixes. Redis
+  does not copy users to its replicas: make the user on every node.
 
 Over TLS, with the feature `tls` as well, a server without the right certificate
 gets no password, neither in the place of a Sentinel nor of the master:
