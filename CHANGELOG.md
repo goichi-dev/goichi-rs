@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.21] - 2026-12-29
+
 ### Added
 
 - `webpush`, behind the feature of the same name, sends Web Push notifications to browsers, from a server and from a

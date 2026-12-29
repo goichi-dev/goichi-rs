@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "goichi"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "aes-gcm",
  "async-graphql",
@@ -1495,7 +1495,7 @@ dependencies = [
 
 [[package]]
 name = "goichi-otel"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "bytes",
  "goichi",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "goichi-redis"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "bytes",
  "futures-util",
