@@ -5,7 +5,10 @@ use goichi::middleware::{Jwt, Timeout};
 use goichi::proxy::Proxy;
 use goichi::{App, Context, Error, StatusCode};
 use goichi_otel::Tracing;
-use opentelemetry::propagation::TextMapCompositePropagator;
+use opentelemetry::propagation::text_map_propagator::FieldIter;
+use opentelemetry::propagation::{
+    Extractor, Injector, TextMapCompositePropagator, TextMapPropagator,
+};
 use opentelemetry::trace::{
     FutureExt, SpanId, SpanKind, Status, TraceContextExt, TraceId, Tracer, TracerProvider,
 };
@@ -401,5 +404,61 @@ async fn an_upstream_joins_the_trace() {
         let answer = send(addr, "GET /skipped", &client).await;
         assert_eq!(answer.contains(TRACE), !public, "{answer}");
         assert_eq!(answer.contains("who=client"), !public, "{answer}");
+    }
+}
+
+/// A propagator with a header of its own, as those of B3 and Jaeger have.
+#[derive(Debug)]
+struct Own([String; 1]);
+
+impl TextMapPropagator for Own {
+    fn inject_context(&self, cx: &opentelemetry::Context, injector: &mut dyn Injector) {
+        let span = cx.span().span_context().clone();
+        if span.is_valid() {
+            injector.set(&self.0[0], span.trace_id().to_string());
+        }
+    }
+
+    fn extract_with_context(
+        &self,
+        cx: &opentelemetry::Context,
+        _: &dyn Extractor,
+    ) -> opentelemetry::Context {
+        cx.clone()
+    }
+
+    fn fields(&self) -> FieldIter<'_> {
+        FieldIter::new(&self.0)
+    }
+}
+
+#[tokio::test]
+async fn a_public_endpoint_drops_the_headers_of_any_propagator() {
+    let mut app = App::new();
+    app.any("/*", |c: Context| async move {
+        c.text(c.header("x-own-trace").unwrap_or("none").to_owned())
+    });
+    let upstream = start(app).await;
+    for public in [false, true] {
+        let spans = Spans::new(Sampler::AlwaysOn);
+        let tracing = spans
+            .tracing()
+            .propagator(Own(["x-own-trace".to_owned()]))
+            .public_endpoint(public)
+            .skip_paths(["/skipped"]);
+        let proxy = Proxy::builder([format!("http://{upstream}")])
+            .request_headers(tracing.proxy_headers())
+            .build();
+        let mut app = App::new();
+        app.wrap(tracing);
+        app.proxy("/", proxy);
+        let addr = start(app).await;
+        let client = [("x-own-trace", "client")];
+        let body = |answer: String| answer.rsplit("\r\n").next().unwrap().to_owned();
+
+        let got = body(send(addr, "GET /x", &client).await);
+        assert_eq!(got, spans.one().span_context.trace_id().to_string());
+        let got = body(send(addr, "GET /skipped", &client).await);
+        assert_eq!(got, if public { "none" } else { "client" });
     }
 }

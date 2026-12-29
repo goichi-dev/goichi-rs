@@ -191,12 +191,15 @@ impl Tracing {
                     headers.remove(name);
                 }
             }
-            if let Some(Traced(cx)) = c.get::<Traced>() {
+            let traced = c.get::<Traced>();
+            if this.public || traced.is_some() {
                 this.with_propagator(|p| {
                     for name in p.fields() {
                         headers.remove(name);
                     }
-                    p.inject_context(cx, &mut Headers(headers));
+                    if let Some(Traced(cx)) = traced {
+                        p.inject_context(cx, &mut Headers(headers));
+                    }
                 });
             }
         }

@@ -464,6 +464,29 @@ async fn a_middleware_reads_the_error_behind_an_answer() {
 }
 
 #[tokio::test]
+async fn an_error_is_still_known_when_on_error_fails() {
+    for panics in [false, true] {
+        let addr = app(|app| {
+            app.on_error(move |_: &Error, _: Reply| {
+                assert!(!panics, "no answer");
+                Err(Error::internal("no answer"))
+            });
+            app.wrap(|c: Context, next: Next| async move {
+                let mut res = next.run(c).await;
+                let why = Error::of(&res).map_or("none", |e| e.message()).to_owned();
+                res.headers_mut().insert("x-why", why.parse().unwrap());
+                Ok(res)
+            });
+        })
+        .await;
+        let res = send(addr, "GET", "/fails", &[]).await;
+        assert_eq!(res.status, 500, "{panics}");
+        assert_eq!(res.header("x-why"), Some("secret-table"), "{panics}");
+        assert!(!res.body.contains("secret-table"), "{panics}");
+    }
+}
+
+#[tokio::test]
 async fn trusted_proxies_name_the_client() {
     let forwarded = [("X-Forwarded-For", "1.1.1.1, 203.0.113.9")];
     for (trusted, want) in [

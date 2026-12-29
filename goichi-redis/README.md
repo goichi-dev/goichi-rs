@@ -23,8 +23,8 @@ and messages. Redis expires every key by itself.
 
 ```toml
 [dependencies]
-goichi = "0.0.19"
-goichi-redis = "0.0.10"
+goichi = "0.0.20"
+goichi-redis = "0.0.11"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

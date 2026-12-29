@@ -6,6 +6,10 @@ changes are in [its changelog](https://github.com/goichi-dev/goichi-rs/blob/mast
 
 ## [Unreleased]
 
+## [0.0.1] - 2026-12-29
+
+Needs goichi 0.0.20.
+
 ### Added
 
 - `Tracing`, a middleware that records an OpenTelemetry server span for each request, with the names and attributes of
