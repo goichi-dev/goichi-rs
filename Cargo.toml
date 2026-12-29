@@ -20,6 +20,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [dependencies]
 async-graphql = { version = "7.2.1", default-features = false, optional = true, features = ["graphiql"] }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"], optional = true }
 base64 = "0.23.1"
 bytes = "1.12.2"
 connectrpc = { version = "0.10.0", default-features = false, features = ["gzip", "json"], optional = true }
@@ -32,6 +33,7 @@ http-body = "1.1.0"
 http-body-util = "0.1.5"
 httpdate = "1.0.3"
 hyper = { version = "1.13.0", features = ["server", "client", "http1", "http2"] }
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdh", "ecdsa"], optional = true }
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"], optional = true }
 instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs", "rcgen"], optional = true }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"], optional = true }
@@ -93,6 +95,7 @@ connect = ["dep:connectrpc"]
 tls = ["dep:rustls", "dep:tokio-rustls", "tokio/time"]
 proxy-tls = ["proxy", "tls", "dep:hyper-rustls"]
 httpclient = ["hyper-util/client-legacy", "hyper/client", "tokio/time"]
+webpush = ["httpclient", "dep:aes-gcm", "dep:p256"]
 httpclient-tls = ["httpclient", "tls", "dep:hyper-rustls"]
 autotls = ["tls", "dep:instant-acme", "dep:rcgen", "dep:hyper-rustls", "hyper-util/client-legacy", "hyper/client", "tokio/time", "tokio/fs"]
 

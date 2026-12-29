@@ -157,6 +157,62 @@ private ones there and `localhost`, and leaves names to Cloudflare's network. Fo
 `allow_hosts`, or add `global_fetch_strictly_public` to `compatibility_flags`, without which `fetch` to a name in your own zone goes
 past the rules you set for it.
 
+### An API that takes minutes
+
+An API that thinks for minutes needs a longer timeout and a place to wait. A cron run and a queue consumer have 15 minutes, a
+request has the time its client stays, and waiting costs no CPU. This asks Claude from a queue:
+
+```rust
+static CLAUDE: LazyLock<Client> = LazyLock::new(|| {
+    Client::new(Config {
+        allow_hosts: vec!["api.anthropic.com".into()],
+        timeout: Duration::from_secs(600),
+        ..Config::default()
+    })
+});
+
+#[derive(Deserialize)]
+struct Answer {
+    stop_reason: String,
+    content: Vec<Block>,
+}
+
+#[derive(Deserialize)]
+struct Block {
+    #[serde(default)]
+    text: String,
+}
+
+async fn ask(env: &Env, question: &str) -> Result<String> {
+    let req = Request::post("https://api.anthropic.com/v1/messages")
+        .header("x-api-key", env.secret("ANTHROPIC_KEY")?.to_string())
+        .header("anthropic-version", "2026-10-21")
+        .json(&json!({
+            "model": "claude-opus-5-6",
+            "max_tokens": 16000,
+            "messages": [{ "role": "user", "content": question }],
+        }))?;
+    let res = CLAUDE.send(req).await?;
+    if !res.ok() {
+        return Err(Error::internal(format!("Claude answers {}", res.status)));
+    }
+    let answer: Answer = res.json().map_err(|e| Error::internal(e.to_string()))?;
+    if answer.stop_reason != "end_turn" {
+        return Err(Error::internal(format!("Claude stopped: {}", answer.stop_reason)));
+    }
+    Ok(answer.content.into_iter().map(|b| b.text).collect())
+}
+```
+
+`429` and `5xx` are worth another try, which the queue gives when its consumer returns an error; the other `4xx` fail the same way again. A
+file goes to `POST /v1/files` as `multipart/form-data` with the part `file`, and `DELETE /v1/files/:id` removes it. Keep the key
+in a secret (`wrangler secret put ANTHROPIC_KEY`) and out of what you log.
+
+## Push notifications
+
+The feature `webpush` works in a Worker as on a server, see the [README](../README.md#push-notifications). It needs no
+`httpclient-tls` here. A message to many subscribers is best sent from a queue, a few to each message.
+
 ## Rate limits
 
 `workers::RateLimiter` limits each client with a rate limiting binding, which counts for all copies of the Worker in a

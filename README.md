@@ -64,6 +64,7 @@ already trusts. goichi-rs adds the layer on top.
   unread: middleware that reads it (`Webhook`, `Idempotency` with a key,
   `Cache` for methods other than `GET` and `HEAD`) turns its requests into `500`s, while
   `app.proxy` forwards a body that was read.
+- Web Push notifications to browsers without a service in between (feature `webpush`), encrypted and signed.
 - Outgoing HTTP client (feature `httpclient`, `https://` with
   `httpclient-tls`): `httpclient::Client` is safe to point at a URL a user
   supplied, refusing private, loopback and metadata addresses (SSRF) on every
@@ -1061,6 +1062,41 @@ hold secrets; `err.kind()` tells `Forbidden`, `TooLarge`, `Redirect`,
 `Timeout`, `Connection` and `Invalid` apart. HTTPS uses the system's root
 certificates, TLS 1.2 and later, or your own `rustls::ClientConfig` (`tls`);
 `http2: true` speaks HTTP/2 to servers that offer it.
+
+## Push notifications
+
+The feature `webpush` reaches browsers that allowed notifications, also while no page of the site is open. It needs no
+account with anybody, and works in a Cloudflare Worker too:
+
+```toml
+goichi = { version = "0.0.20", features = ["webpush", "httpclient-tls"] }
+```
+
+```rust
+use goichi::webpush::{Config, Error, Message, Sender, Urgency};
+
+let push = Sender::new(Config {
+    private_key: std::env::var("VAPID_PRIVATE_KEY")?,
+    subject: "mailto:admin@example.com".into(),
+    ..Config::default()
+})?;
+
+let message = Message::new(r#"{"title":"A new order"}"#)
+    .ttl(Duration::from_secs(300))
+    .urgency(Urgency::High);
+match push.send(&subscription, &message).await {
+    Err(Error::Gone) => { /* the user took the permission back: delete the subscription */ }
+    other => other?,
+}
+```
+
+`webpush::new_key` makes the private key, once: subscriptions belong to it. A page passes `push.public_key()` as
+`applicationServerKey` to `pushManager.subscribe` and sends you the result, which `webpush::Subscription` reads from its JSON.
+The body is encrypted for that browser, up to 3,993 bytes, and reaches the `push` event of its service worker as it is.
+
+The URL in a subscription comes from the client. `send` calls `https` only and no address outside the public Internet;
+`allow_hosts` narrows it to the push services you name. Store a subscription for a signed-in user only, and only a few for each: every one
+costs a request.
 
 ## Reverse proxy
 

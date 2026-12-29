@@ -6,6 +6,7 @@ mod d1;
 mod hub;
 mod keys;
 mod out;
+mod push;
 #[cfg(target_family = "wasm")]
 mod queue;
 #[cfg(target_family = "wasm")]
@@ -268,6 +269,7 @@ pub fn app() -> App {
     .wrap(Idempotency::new());
     app.get("/id", |c: Context| async move { c.text("ok") })
         .wrap(RequestId::new());
+    push::routes(&mut app);
     app.get("/out", out::out).post("/out", out::out);
     options(&mut app);
     app.get("/refused", |c: Context| async move { c.text("never") })

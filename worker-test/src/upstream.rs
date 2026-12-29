@@ -75,6 +75,28 @@ pub fn upstream(seen: Seen) -> App {
         tokio::time::sleep(Duration::from_secs(3)).await;
         c.text("late")
     });
+    let pushed = seen.clone();
+    app.post("/push/:code", move |mut c: Context| {
+        let seen = pushed.clone();
+        async move {
+            let body = c.body().await?;
+            let headers: Vec<Option<&str>> = [
+                "authorization",
+                "ttl",
+                "urgency",
+                "topic",
+                "content-encoding",
+            ]
+            .iter()
+            .map(|n| c.header(n))
+            .collect();
+            let push = json!({ "headers": headers, "body": body.to_vec() });
+            seen.lock().unwrap().push(format!("push {push}"));
+            let code = c.param("code").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let status = StatusCode::from_u16(code).map_err(|e| Error::internal(e.to_string()))?;
+            c.status(status).text("said")
+        }
+    });
     app.get("/note/:text", move |c: Context| {
         let seen = seen.clone();
         async move {
