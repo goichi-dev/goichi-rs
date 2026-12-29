@@ -110,6 +110,7 @@ impl Next {
     /// Every request makes this future once for each middleware and once for the handler, so it
     /// holds one `Context` and no more: see `the_future_of_a_request_stays_small`. An `async fn`
     /// would keep its parameters twice.
+    #[allow(clippy::manual_async_fn)]
     fn answer(self, c: Context) -> impl Future<Output = Response> + Send {
         async move {
             let on_error = c.on_error().cloned();
