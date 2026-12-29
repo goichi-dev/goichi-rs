@@ -4,7 +4,9 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
+use hyper::header::CONTENT_ENCODING;
 use hyper::{Request, Response};
+use worker::EncodeBody;
 use worker::js_sys::futures::spawn_local;
 use worker::send::SendFuture;
 
@@ -13,9 +15,11 @@ use crate::chain::Found;
 use crate::conn::ConnState;
 use crate::{App, Body, Context, Error, Inbound, Result};
 
+mod bucket;
 mod limiter;
 mod password;
 
+pub use bucket::Bucket;
 pub use limiter::RateLimiter;
 #[cfg(feature = "jwt-keys")]
 pub(crate) use password::subtle;
@@ -64,7 +68,12 @@ impl Worker {
         req.extensions_mut().insert(env);
         req.extensions_mut().insert(Arc::new(ctx));
         let res = self.0.handle(req, ConnState::new()).await;
-        let (parts, body) = res.into_parts();
+        let (mut parts, body) = res.into_parts();
+        if parts.headers.contains_key(CONTENT_ENCODING)
+            && parts.extensions.get::<EncodeBody>().is_none()
+        {
+            parts.extensions.insert(EncodeBody::Manual);
+        }
         let body = match body.buffered() {
             Some(bytes) if bytes.is_empty() => worker::Body::empty(),
             Some(bytes) => worker::Body::from_stream(futures_util::stream::once(async move {
@@ -127,6 +136,7 @@ pub async fn assets(c: Context, binding: &str) -> Result<crate::Response> {
     let res = SendFuture::new(files.fetch_request(req)).await?;
     let mut res = res.map(Body::new);
     res.extensions_mut().insert(Found);
+    res.extensions_mut().insert(EncodeBody::Automatic);
     Ok(res)
 }
 

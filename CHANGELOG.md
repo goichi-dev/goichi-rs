@@ -8,6 +8,14 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `workers::Bucket` stores, reads, deletes and sends files in a bucket of Cloudflare R2.
+
+### Fixed
+
+- In a Worker an answer with a `Content-Encoding` that a handler set was packed a second time by the runtime.
+
 ## [0.0.20] - 2026-12-29
 
 ### Added

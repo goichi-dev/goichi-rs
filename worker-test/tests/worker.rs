@@ -839,6 +839,227 @@ fn serves_assets(s: &Servers) {
     );
 }
 
+fn keeps_files_in_r2(s: &Servers) {
+    let at = |key: &str| format!("/worker/r2?key={}", escape(key));
+    let one = |r: &Reply, name: &str| r.headers.get(name).map_or("", |v| v[0].as_str()).to_owned();
+    let picture: Vec<u8> = (0..MAX_BODY).map(|i| (i % 251) as u8).collect();
+    let svg: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>";
+    let files: &[(&str, &str, &[u8])] = &[
+        ("images/1.jpg", "image/jpeg", &picture),
+        ("images/1.svg", "image/svg+xml", svg),
+        (
+            "pages/\u{e44}\u{e17}\u{e22} a/b?.html",
+            "text/html; charset=utf-8",
+            b"<p>x</p>",
+        ),
+        ("../wrangler.toml", "text/plain", b"a key is no path"),
+        ("empty", "text/plain", b""),
+        ("a.pdf", "application/pdf", b"%PDF"),
+        ("not-a.pdf", "application/pdf, text/html", b"<p>x</p>"),
+    ];
+    for (key, kind, data) in files {
+        let put = send(
+            s.worker,
+            "PUT",
+            &at(key),
+            data,
+            &[&format!("Content-Type: {kind}")],
+        );
+        check!(put.code == 201, "put {key}: {} {}", put.code, put.text());
+        let got = get(s.worker, &at(key), &[]);
+        check!(
+            got.code == 200 && got.body == *data && got.whole && one(&got, "content-type") == *kind,
+            "{key}: {} {:?} {}",
+            got.code,
+            got.headers,
+            got.text()
+        );
+        let policy = if *kind == "application/pdf" {
+            ""
+        } else {
+            "sandbox"
+        };
+        check!(
+            one(&got, "content-security-policy") == policy
+                && one(&got, "x-content-type-options") == "nosniff",
+            "{key} can run as a page: {:?}",
+            got.headers
+        );
+        let head = send(s.worker, "HEAD", &at(key), b"", &[]);
+        check!(
+            head.code == 200 && head.whole && one(&head, "etag") == one(&got, "etag"),
+            "HEAD {key}: {} {:?}",
+            head.code,
+            head.headers
+        );
+        let read = get(
+            s.worker,
+            &format!("/worker/r2/read?key={}", escape(key)),
+            &[],
+        );
+        let sum: u64 = data.iter().map(|b| u64::from(*b)).sum();
+        check!(
+            read.text() == format!("[{},{sum}]", data.len()),
+            "read {key}: {}",
+            read.text()
+        );
+    }
+    let tag = one(&get(s.worker, &at("images/1.jpg"), &[]), "etag");
+    check!(tag.len() > 2 && tag.starts_with('"'), "the tag: {tag}");
+    for (held, code) in [
+        (tag.clone(), 304),
+        (format!("W/{tag}"), 304),
+        (format!("\"other\", {tag}"), 304),
+        ("*".to_owned(), 304),
+        ("\"other\"".to_owned(), 200),
+    ] {
+        for method in ["GET", "HEAD"] {
+            let held = format!("If-None-Match: {held}");
+            let r = send(s.worker, method, &at("images/1.jpg"), b"", &[&held]);
+            check!(
+                r.code == code && r.body.is_empty() == (code == 304 || method == "HEAD"),
+                "{method} {held}: {}",
+                r.code
+            );
+            check!(one(&r, "etag") == tag, "{method} {held}: {:?}", r.headers);
+        }
+    }
+
+    let change = send(
+        s.worker,
+        "PUT",
+        &at("images/1.jpg"),
+        b"new",
+        &["Content-Type: image/png"],
+    );
+    let got = get(
+        s.worker,
+        &at("images/1.jpg"),
+        &[&format!("If-None-Match: {tag}")],
+    );
+    check!(
+        change.code == 201 && got.body == b"new" && one(&got, "content-type") == "image/png",
+        "an object that was replaced: {} {}",
+        got.code,
+        got.text()
+    );
+
+    let long = "k".repeat(1025);
+    for key in ["none", "", &long, "images/", "images/1.jpg/"] {
+        for method in ["GET", "HEAD"] {
+            let r = send(s.worker, method, &at(key), b"", &[]);
+            check!(
+                r.code == 404 && no_secret(&r),
+                "{method} {key:?}: {}",
+                r.code
+            );
+        }
+        let read = get(s.worker, &format!("/worker/r2/read?key={key}"), &[]);
+        check!(
+            read.text() == "[null,null]",
+            "read {key:?}: {}",
+            read.text()
+        );
+    }
+    let edge = "k".repeat(1024);
+    let kind = "Content-Type: text/plain";
+    for (key, headers, code) in [
+        (edge.as_str(), &[kind][..], 201),
+        (&long, &[kind], 500),
+        ("", &[kind], 500),
+        ("a", &[], 500),
+    ] {
+        let r = send(s.worker, "PUT", &at(key), b"x", headers);
+        check!(
+            r.code == code && no_secret(&r),
+            "put to a key of {} bytes with {headers:?}: {} {}",
+            key.len(),
+            r.code,
+            r.text()
+        );
+    }
+
+    let gone = ["images/1.jpg", "images/1.svg", "none", "", &long];
+    let r = send(s.worker, "DELETE", &at(&gone.join(",")), b"", &[]);
+    check!(r.code == 204, "delete: {} {}", r.code, r.text());
+    for (key, code) in [("images/1.jpg", 404), ("images/1.svg", 404), ("empty", 200)] {
+        let r = get(s.worker, &at(key), &[]);
+        check!(r.code == code, "{key} after a delete: {}", r.code);
+    }
+    let many = get(s.worker, "/worker/r2/many", &[]);
+    check!(
+        many.text() == "true",
+        "delete 1,501: {} {}",
+        many.code,
+        many.text()
+    );
+    let later = get(s.worker, "/worker/r2/later?key=empty", &[]);
+    check!(
+        later.text() == "answered" && soon(|| get(s.worker, &at("empty"), &[]).code == 404),
+        "a delete after the answer: {}",
+        later.text()
+    );
+
+    let stored = get(s.worker, "/worker/r2/foreign", &[]);
+    check!(
+        stored.code == 200,
+        "foreign: {} {}",
+        stored.code,
+        stored.text()
+    );
+    let bare = get(s.worker, &at("foreign/bare"), &[]);
+    check!(
+        bare.body == b"bare" && one(&bare, "content-type") == "application/octet-stream",
+        "no content type: {:?}",
+        bare.headers
+    );
+    let plain = get(s.worker, "/worker/gzip", &["Accept-Encoding: gzip"]);
+    let gzip = get(s.worker, &at("foreign/gzip"), &["Accept-Encoding: gzip"]);
+    for (what, r) in [("a handler", &plain), ("R2", &gzip)] {
+        check!(
+            r.body.len() == 25 && r.body.ends_with(b"\x05\0\0\0"),
+            "gzip of {what} is packed once more: {:?} {:?}",
+            r.headers,
+            r.body
+        );
+    }
+    check!(
+        one(&gzip, "content-encoding") == "gzip"
+            && one(&gzip, "cache-control") == "max-age=5"
+            && one(&gzip, "content-disposition").starts_with("attachment"),
+        "the headers it was stored with: {:?}",
+        gzip.headers
+    );
+    let broken = get(s.worker, &at("foreign/broken"), &[]);
+    check!(
+        broken.code == 500 && !broken.headers.contains_key("x-in") && no_secret(&broken),
+        "a content type of two lines: {} {:?}",
+        broken.code,
+        broken.headers
+    );
+    let large = get(s.worker, "/worker/r2/read?key=foreign/large", &[]);
+    check!(
+        large.code == 500,
+        "read 32 MiB and 1: {} {}",
+        large.code,
+        large.text()
+    );
+    let large = get(s.worker, &at("foreign/large"), &[]);
+    check!(
+        large.whole && large.body.len() == (32 << 20) + 1,
+        "send 32 MiB and 1: {} {}",
+        large.code,
+        large.body.len()
+    );
+    let none = get(s.worker, "/worker/r2/none", &[]);
+    check!(
+        none.code == 500 && no_secret(&none) && !none.text().contains("NO_SUCH"),
+        "no bucket: {} {}",
+        none.code,
+        none.text()
+    );
+}
+
 fn checks_public_keys(s: &Servers) {
     let v: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/jwt/vectors.json")).unwrap();
@@ -1010,6 +1231,7 @@ fn main() {
         runs_on_a_schedule(&servers);
         limits_with_a_binding(&servers);
         serves_assets(&servers);
+        keeps_files_in_r2(&servers);
         hashes_passwords(&servers);
         checks_public_keys(&servers);
         survives_a_panic(&servers);
