@@ -14,7 +14,7 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 - A request target that got longer than 65,534 bytes when its path was normalized reached middleware, handlers and the
   proxy as the client sent it: `/public/../admin/` with many lone `%` and a long query passed a check for `/admin` by path.
-  Such a request is answered `414` now. All versions up to 0.0.22 have this, on servers and in Workers.
+  Such a request is answered `414` now. All versions up to 0.0.22 have this on a server; Cloudflare takes no URL that long.
 - In a Worker, `Jwt` fetched a key set as part of the request that asked for it. Where the runtime drops the work of a client
   that has left, others could not fetch the keys for 15 seconds, so that good tokens were refused and withdrawn keys stayed
   in use. The fetch goes on without the client now.
