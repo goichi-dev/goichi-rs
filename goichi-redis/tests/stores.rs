@@ -218,6 +218,13 @@ async fn a_key_is_held_by_one_token() {
         Reserved::Held
     ));
     assert_eq!(r.get(&raw).await.unwrap(), b"Lt1");
+    assert!(
+        matches!(
+            store.reserve("k".into(), "t1".into(), lock).await.unwrap(),
+            Reserved::Held
+        ),
+        "a client that asks again after a lost answer still holds it"
+    );
     assert!(matches!(
         store.reserve("k".into(), "t2".into(), lock).await.unwrap(),
         Reserved::Busy

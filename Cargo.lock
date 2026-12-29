@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "goichi-redis"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "bytes",
  "futures-util",
@@ -2879,8 +2879,10 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "itoa",
+ "log",
  "percent-encoding",
  "pin-project-lite",
+ "rand 0.10.4",
  "ryu",
  "sha1_smol",
  "socket2 0.6.5",
