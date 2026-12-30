@@ -696,3 +696,41 @@ async fn a_body_must_say_it_is_json_when_the_app_asks() {
         assert_eq!(post(addr, "/bind", form, "name=a").await, 200);
     }
 }
+
+#[tokio::test]
+async fn unknown_paths_pass_the_middleware_of_every_group_around_them_in_order() {
+    fn step(name: &'static str) -> impl goichi::Middleware {
+        move |c: Context, next: Next| async move {
+            let mut res = next.run(c).await;
+            let before = res
+                .headers()
+                .get("x-steps")
+                .map_or("", |v| v.to_str().unwrap());
+            let steps = format!("{name}{before}").parse().unwrap();
+            res.headers_mut().insert("x-steps", steps);
+            Ok(res)
+        }
+    }
+    for strict_slash in [false, true] {
+        let mut app = App::with_config(Config {
+            routing: goichi::RoutingConfig {
+                strict_slash,
+                ..Default::default()
+            },
+            ..Config::default()
+        });
+        let mut outer = app.group("/a");
+        outer.wrap(step("1"));
+        let mut inner = outer.group("/b");
+        inner.wrap(step("2"));
+        inner.get("/known", |c: Context| async move { c.text("known") });
+        inner.guard_unknown();
+        let addr = start(app).await;
+        for path in ["/a/b/known", "/a/b/none", "/a/b", "/a/b/"] {
+            let r = send(addr, "GET", path, &[]).await;
+            assert_eq!(r.header("x-steps"), Some("12"), "{path} {strict_slash}");
+        }
+        let r = send(addr, "GET", "/a/none", &[]).await;
+        assert_eq!((r.status, r.header("x-steps")), (404, None));
+    }
+}
