@@ -1,0 +1,21 @@
+[package]
+name = "goichi-mongo"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.89"
+description = "Writes the request log of goichi to MongoDB"
+license = "MIT"
+repository = "https://github.com/goichi-dev/goichi-rs"
+readme = "README.md"
+keywords = ["goichi", "mongodb", "logging", "audit"]
+categories = ["web-programming::http-server", "database"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+goichi = { version = "0.0.23", path = ".." }
+mongodb = { version = "3.10.0", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
