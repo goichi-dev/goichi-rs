@@ -6,6 +6,8 @@ changes are in [its changelog](https://github.com/goichi-dev/goichi-rs/blob/mast
 
 ## [Unreleased]
 
+## [0.0.1] - 2026-12-30
+
 ### Added
 
 - `Writer`: `goichi::middleware::RequestLog` in MongoDB 4.4 or later, once each also when a batch is sent again after a

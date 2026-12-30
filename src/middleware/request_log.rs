@@ -603,13 +603,13 @@ fn text(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
     Some(value.into_owned())
 }
 
-fn short(mut text: String) -> String {
+/// The start of a text, in memory of its own: a `String` that is truncated keeps all it had.
+fn short(text: &str) -> String {
     let mut end = text.len().min(MAX_TEXT);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    text.truncate(end);
-    text
+    text[..end].to_owned()
 }
 
 fn new_id() -> [u8; 16] {
@@ -645,8 +645,8 @@ impl Middleware for RequestLog {
                 id: new_id(),
                 time: SystemTime::now(),
                 duration: Duration::ZERO,
-                method: short(c.method().to_string()),
-                path: short(conf.secrets.path(c.path(), route.as_deref())),
+                method: short(c.method().as_str()),
+                path: short(&conf.secrets.path(c.path(), route.as_deref())),
                 query: query.map(|q| conf.secrets.form(q, MAX_TEXT).text),
                 route,
                 status: LEFT,
@@ -668,5 +668,17 @@ impl Middleware for RequestLog {
             entry.end(Some(&res));
             Ok(res)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_text_does_not_keep_its_memory() {
+        let kept = short(&"ก".repeat(100_000));
+        assert_eq!(kept.len(), MAX_TEXT - MAX_TEXT % 3);
+        assert!(kept.capacity() <= MAX_TEXT, "{}", kept.capacity());
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "goichi-otel"
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 rust-version = "1.89"
 description = "OpenTelemetry tracing for goichi: a server span for every request, and the trace passed on to proxied upstreams"
@@ -13,12 +13,12 @@ categories = ["web-programming::http-server", "development-tools::profiling"]
 
 [dependencies]
 bytes = "1.12.2"
-goichi = { version = "0.0.23", path = ".." }
+goichi = { version = "0.0.24", path = ".." }
 http-body = "1.1.0"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 
 [dev-dependencies]
-goichi = { version = "0.0.23", path = "..", features = ["grpc", "proxy"] }
+goichi = { version = "0.0.24", path = "..", features = ["grpc", "proxy"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing", "trace"] }
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 tonic = "0.14.9"
