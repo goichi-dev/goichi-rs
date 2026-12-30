@@ -47,7 +47,18 @@ jobs:
           sudo apt-get -qq update && sudo apt-get -qq install -y valgrind >/dev/null
           python3 tmpcg/cg.py cg old=bin/old=goichi-rs new=bin/new=goichi-rs axum=bin/new=axum
           for v in old new; do callgrind_annotate --auto=no --inclusive=yes --threshold=100 cg/$v.static.5500 2>/dev/null | grep -E 'goichi::|goichi-rs/src|src-old/src' | sed 's# \[.*##' | cut -c1-190 | head -40; done
-          callgrind_annotate --auto=no --tree=caller --threshold=12 cg/new.static.5500 2>/dev/null | sed 's# \[.*##' | cut -c1-200 | grep -E '\(5,[45]..x\)|\(1[16],...x\)|\* ' | head -90
+          callgrind_annotate --auto=no --tree=caller --threshold=60 cg/new.static.5500 2>/dev/null | awk '/\([0-9]*,?[0-9]*[0-9]x\)|\*  / { n=$0; sub(/.*\(/,"",n); gsub(/,|x\).*/,"",n); if ($0 ~ /\*  /) { print "== " substr($0,1,170); next } if (n+0 >= 5400) print n, substr($0,1,150) }' | tee cg/callers | grep -A25 -E "^== .*(memmove|malloc.c:(malloc|free))" | head -5 || true
+          python3 - <<'P'
+          import re
+          rows=[]; out={}
+          for l in open('cg/callers'):
+              if l.startswith('== '): out[l[3:].strip()]=rows; rows=[]
+              else: rows.append(l.rstrip())
+          for k,v in out.items():
+              if re.search(r'memmove|malloc.c:(malloc|free|_int_malloc)',k):
+                  print('FN',k)
+                  for r in sorted(v,key=lambda r:-int(r.split()[1].replace(',',''))): print('   ',r)
+          P
   latency:
     needs: build
     runs-on: ubuntu-latest

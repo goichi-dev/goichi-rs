@@ -957,11 +957,11 @@ pub(crate) async fn serve_connection<I>(
             req.extensions_mut().insert(tls.clone());
         }
         let server = server.clone();
-        let state = state.clone();
+        let answer = server.handle(req, state.clone());
         async move {
-            let mut res = server.handle(req, state.clone()).await;
+            let mut res = answer.await;
             if res.status() == StatusCode::SWITCHING_PROTOCOLS {
-                state.upgrade();
+                active.state().upgrade();
             } else if close {
                 res.headers_mut()
                     .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
@@ -1125,12 +1125,13 @@ impl Server {
         }
     }
 
-    pub(crate) async fn handle(
-        &self,
-        req: Request<crate::Inbound>,
+    /// The request goes into the `Context` before the future is made, which so holds no copy of
+    /// it. What the app wrote runs when the future is polled.
+    pub(crate) fn handle(
+        self: Arc<Self>,
+        mut req: Request<crate::Inbound>,
         conn: Arc<ConnState>,
-    ) -> Response {
-        let mut req = req;
+    ) -> impl Future<Output = Response> + Send + 'static {
         let normal = crate::path::normalize(req.uri());
         let refused = match normal {
             Err(_) => Some((StatusCode::URI_TOO_LONG, "request target too long")),
@@ -1152,18 +1153,32 @@ impl Server {
         let bodyless = req.method() == Method::HEAD && req.version() == Version::HTTP_2;
         let (endpoint, params, route) = self.resolve(&req);
         let on_error = self.answers.on_error.as_ref().filter(|_| !grpc);
-        let ctx = Context::new(req, params, route, self.body_limit, self.limits.read, conn)
-            .with_on_error(on_error.cloned());
-        let mut res = match refused {
-            None => Next::new(self.middleware.clone(), endpoint).run(ctx).await,
+        let mut ctx = Context::new(req, params, route, self.body_limit, self.limits.read, conn);
+        ctx.set_on_error(on_error.cloned());
+        let answer = match refused {
+            None => Next::new(self.middleware.clone(), endpoint).run(ctx),
             Some((status, message)) => {
                 let res = json_error(status, message);
-                match on_error {
+                let res = match on_error {
                     Some(on_error) => answer_error(on_error, res),
                     None => res,
-                }
+                };
+                Box::pin(std::future::ready(res)) as BoxFuture<Response>
             }
         };
+        async move {
+            let res = answer.await;
+            self.finish(res, grpc, bodyless, hsts)
+        }
+    }
+
+    fn finish(
+        &self,
+        mut res: Response,
+        grpc: bool,
+        bodyless: bool,
+        hsts: Option<HeaderValue>,
+    ) -> Response {
         if grpc {
             res = grpc_status(res);
         }

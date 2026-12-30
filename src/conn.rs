@@ -240,6 +240,12 @@ impl ConnState {
 
 pub(crate) struct Active(Arc<ConnState>);
 
+impl Active {
+    pub(crate) fn state(&self) -> &ConnState {
+        &self.0
+    }
+}
+
 impl Drop for Active {
     fn drop(&mut self) {
         let state = &self.0;

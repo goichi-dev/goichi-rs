@@ -65,9 +65,8 @@ impl Context {
         }
     }
 
-    pub(crate) fn with_on_error(mut self, on_error: Option<OnError>) -> Self {
+    pub(crate) fn set_on_error(&mut self, on_error: Option<OnError>) {
         self.on_error = on_error;
-        self
     }
 
     pub(crate) fn on_error(&self) -> Option<&OnError> {

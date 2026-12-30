@@ -99,7 +99,7 @@ impl Worker {
     pub fn warm(&self) {
         let mut req = Request::new(Inbound::new(Body::empty()));
         *req.uri_mut() = hyper::Uri::from_static("/goichi-warm-up");
-        let mut answer = std::pin::pin!(self.0.handle(req, ConnState::new(None)));
+        let mut answer = std::pin::pin!(self.0.clone().handle(req, ConnState::new(None)));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let _ = answer.as_mut().poll(&mut cx);
     }
@@ -122,7 +122,7 @@ impl Worker {
         req.extensions_mut().insert(env);
         req.extensions_mut().insert(Arc::new(ctx));
         let conn = ConnState::new(Some(SocketAddr::new(peer, 0)));
-        let res = self.0.handle(req, conn).await;
+        let res = self.0.clone().handle(req, conn).await;
         let (mut parts, body) = res.into_parts();
         let encode = match parts.extensions.remove::<EncodeBody>() {
             None if parts.headers.contains_key(CONTENT_ENCODING) => EncodeBody::Manual,
