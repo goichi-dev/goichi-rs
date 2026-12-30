@@ -14,7 +14,7 @@ categories = ["web-programming::http-server", "database"]
 all-features = true
 
 [dependencies]
-goichi = { version = "0.0.23", path = ".." }
+goichi = { version = "0.0.24", path = ".." }
 mongodb = { version = "3.10.0", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls-aws-lc"] }
 
 [dev-dependencies]

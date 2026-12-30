@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.24] - 2026-12-30
+
 ### Added
 
 - `middleware::RequestLog`: a record of every request, with the bodies when asked, handed in batches to a `RequestLogWriter`.

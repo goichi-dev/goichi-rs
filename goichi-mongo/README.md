@@ -62,6 +62,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - On MongoDB 4.4 a write counts before another member of the replica set has it,
   and the last records are lost with a primary that dies. Ask for majority there
   (`w=majority` in the address), the default from MongoDB 5.0 on.
+- A primary that hangs instead of dying can hold a majority write for about a
+  minute after the failover. The records wait in memory meanwhile: when 16 MiB
+  is not enough for a minute of your traffic, raise `RequestLog::max_bytes`.
 - The `mongodb` crate is used with its feature `bson-3`. With it `mongodb::bson`
   is `bson` 3 in the whole app, also where the app asks for `bson-2`.
 
