@@ -246,3 +246,50 @@ async fn security_headers_can_be_left_out() {
         }
     }
 }
+
+#[tokio::test]
+async fn cors_asks_only_about_what_is_written_as_an_origin() {
+    let mut app = App::new();
+    app.wrap(Cors::new().allow_origin_fn(|_| true));
+    app.get("/", |c: Context| async move { c.text("ok") });
+    let addr = start(app).await;
+    for (origin, asked) in [
+        ("https://app.example.com", true),
+        ("http://localhost:5173", true),
+        ("HTTPS://A.TEST", true),
+        ("http://[::1]:8080", true),
+        ("http://[::ffff:1.2.3.4]", true),
+        ("capacitor://localhost", true),
+        ("chrome-extension://abcdef", true),
+        ("https://my_app.test", true),
+        ("null", false),
+        ("foo", false),
+        ("https://", false),
+        ("://a.test", false),
+        ("1x://a.test", false),
+        ("https://a.test/", false),
+        ("https://a.test/x", false),
+        ("https://u@a.test", false),
+        ("https://a.test'.evil.test", false),
+        ("https://a.test`.evil.test", false),
+        ("https://a.test{.evil.test", false),
+        ("https://a.test%60.evil.test", false),
+        ("https://a.test https://b.test", false),
+        ("https://a.test:", false),
+        ("https://a.test:x", false),
+        ("https://a.test:123456", false),
+        ("https://a.test:1:2", false),
+        ("http://[::1", false),
+        ("http://[]", false),
+        ("http://[::1]x", false),
+        ("http://[::1]:", false),
+        ("https://\u{e01}.test", false),
+    ] {
+        let res = send(addr, "GET", "/", &[("origin", origin)]).await;
+        let want = asked.then_some(origin);
+        assert_eq!(res.header("access-control-allow-origin"), want, "{origin}");
+    }
+    let long = format!("https://{}.test", "a".repeat(320));
+    let res = send(addr, "GET", "/", &[("origin", &long)]).await;
+    assert_eq!(res.header("access-control-allow-origin"), None);
+}

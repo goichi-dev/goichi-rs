@@ -282,6 +282,16 @@ app.not_found(|c: Context| async move { c.text(format!("nothing at {}", c.path()
 internal details. Headers that a middleware set, such as `Retry-After`, are kept. App middleware runs before
 `not_found`, so behind `Jwt` a client needs a token to reach it.
 
+Middleware of a group runs for its routes only, so an unknown path below `/admin` is a `404` for anyone. `guard_unknown` puts
+such paths behind the group's middleware too, and `Group::not_found` answers them its own way:
+
+```rust
+let mut admin = app.group("/admin");
+admin.wrap(Jwt::new(secret));
+admin.get("/users", users);
+admin.guard_unknown(); // /admin/none is a 401 without a token too
+```
+
 ## Middleware
 
 A middleware is any `async fn(Context, Next) -> Result<Response>`. Call

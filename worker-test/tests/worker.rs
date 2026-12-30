@@ -236,6 +236,13 @@ fn answers_as_a_server(s: &Servers) {
         ("/x/../admin/data", &[]),
         ("//evil.test/admin/data", &[]),
         ("//evil.test/", &[]),
+        ("/guarded/a/data", &[]),
+        ("/guarded/a/data", &[&auth]),
+        ("/guarded/a/none", &[]),
+        ("/guarded/a/none", &[&auth]),
+        ("/guarded/a", &[]),
+        ("/guarded/a", &[&auth]),
+        ("/guarded", &[]),
         ("/names", &[]),
         ("/names", &["Host: evil.test"]),
         ("/names", &["Host: app.test:8080"]),
@@ -271,6 +278,8 @@ fn answers_as_a_server(s: &Servers) {
         ("/cors-asked", &["Origin: https://a.site.test"]),
         ("/cors-asked", &["Origin: https://evil.test"]),
         ("/cors-asked", &["Origin: null"]),
+        ("/cors-asked", &["Origin: https://evil.test'.site.test"]),
+        ("/cors-asked", &["Origin: https://a.site.test:8443"]),
         ("/logged/7?token=secret", &[]),
         ("/last-log", &[]),
         ("/counted/1", &[]),
@@ -313,6 +322,9 @@ fn answers_as_a_server(s: &Servers) {
     ];
     same(s, "OPTIONS", "/cors", b"", &preflight);
     same(s, "OPTIONS", "/admin/data", b"", &preflight);
+    same(s, "DELETE", "/guarded/a/data", b"", &[]);
+    same(s, "DELETE", "/guarded/a/data", b"", &[&auth]);
+    same(s, "OPTIONS", "/guarded/a/none", b"", &preflight);
     let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n)).into_bytes();
     let form = [FORM];
     let multipart = ["Content-Type: multipart/form-data; boundary=b"];

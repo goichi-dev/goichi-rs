@@ -26,7 +26,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::chain::{
-    BoxHandler, BoxMiddleware, Endpoint, Next, OnError, Proxied, answer_error, compose,
+    BoxHandler, BoxMiddleware, Endpoint, Next, OnError, Proxied, answer_error, compose, with_status,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::conn::{ActiveBody, Guarded, Open, PerIp};
@@ -70,6 +70,12 @@ pub struct Config {
     pub routing: RoutingConfig,
     /// The largest request body a handler may read, in bytes.
     pub body_limit: usize,
+    /// Whether `Context::bind` and `Context::bind_json` refuse a body that does not say it is JSON,
+    /// with `application/json` or a type that ends in `+json`; forms stay as they are. The
+    /// default is `false`: any body that is no form is read as JSON. A page of another site can
+    /// send `text/plain` without a preflight, so this also closes one way to forge requests of an
+    /// app with cookies.
+    pub require_content_type: bool,
     /// How long a client may take to send a request: from the first byte
     /// to the end of its headers (and, on a new connection, from accepting
     /// it), and separately the whole body read by `Context::body` or
@@ -120,6 +126,7 @@ impl Default for Config {
         Self {
             routing: RoutingConfig::default(),
             body_limit: 4 * 1024 * 1024,
+            require_content_type: false,
             read_timeout: Duration::from_secs(60),
             write_timeout: Duration::from_secs(60),
             idle_timeout: Duration::from_secs(120),
@@ -143,6 +150,8 @@ pub struct App {
     #[cfg(feature = "mqtt")]
     mqtt: Vec<crate::mqtt::Mqtt>,
     body_limit: usize,
+    require_content_type: bool,
+    unknown: Vec<Unknown>,
     security_headers: bool,
     limits: Limits,
     max_connections: usize,
@@ -159,6 +168,19 @@ struct Answers {
     not_found: Option<BoxHandler>,
     method_not_allowed: Option<BoxHandler>,
     on_error: Option<OnError>,
+}
+
+/// A group that answers what none of its routes takes.
+struct Unknown {
+    prefix: String,
+    group: usize,
+    not_found: Option<BoxHandler>,
+}
+
+/// The answers of those groups, by the path below their prefix.
+struct Areas {
+    router: Router,
+    answers: Vec<Answers>,
 }
 
 /// Routes sharing a path prefix and middleware. Created by `App::group`.
@@ -584,6 +606,8 @@ impl App {
             #[cfg(feature = "mqtt")]
             mqtt: Vec::new(),
             body_limit: config.body_limit,
+            require_content_type: config.require_content_type,
+            unknown: Vec::new(),
             security_headers: config.security_headers,
             #[cfg(not(target_family = "wasm"))]
             tester: None,
@@ -1009,6 +1033,49 @@ impl Group<'_> {
         self
     }
 
+    /// Answers a request below the group's prefix that no route takes, behind the group's middleware.
+    /// Without this or `guard_unknown` such a request skips that middleware, and a client without a
+    /// token learns from a `404` which paths do not exist.
+    ///
+    /// An answer with status `200` is sent as `404`; any other status stays. A path that exists for other methods
+    /// is answered by `App::method_not_allowed`, behind the group's middleware too, and `OPTIONS` with `204`
+    /// as before. Of nested groups the innermost one that has this answers.
+    ///
+    /// # Panics
+    ///
+    /// When the app starts, if two groups of the same prefix have it.
+    pub fn not_found<F, Fut>(&mut self, handler: F) -> &mut Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        self.unknown(Some(Arc::new(move |c| Box::pin(handler(c)))))
+    }
+
+    /// Like `not_found`, with the answer of the app: its own `not_found` or goichi's.
+    ///
+    /// ```
+    /// # use goichi::{App, Context, middleware::Jwt};
+    /// # let mut app = App::new();
+    /// # let secret = "0123456789abcdef0123456789abcdef";
+    /// let mut admin = app.group("/admin");
+    /// admin.wrap(Jwt::new(secret));
+    /// admin.get("/users", |c: Context| async move { c.text("users") });
+    /// admin.guard_unknown(); // /admin/none is a 401 without a token too
+    /// ```
+    pub fn guard_unknown(&mut self) -> &mut Self {
+        self.unknown(None)
+    }
+
+    fn unknown(&mut self, not_found: Option<BoxHandler>) -> &mut Self {
+        self.app.unknown.push(Unknown {
+            prefix: self.prefix.clone(),
+            group: self.id,
+            not_found,
+        });
+        self
+    }
+
     /// Starts a sub-group under this group's prefix.
     pub fn group(&mut self, prefix: &str) -> Group<'_> {
         let prefix = join(&self.prefix, prefix);
@@ -1051,6 +1118,8 @@ pub(crate) struct Server {
     middleware: Arc<[BoxMiddleware]>,
     answers: Answers,
     body_limit: usize,
+    require_content_type: bool,
+    areas: Option<Areas>,
     security_headers: bool,
     stop: Stop,
 }
@@ -1091,21 +1160,60 @@ impl Server {
         }
 
         let groups = app.groups;
+        let around = |group: Option<usize>| {
+            let mut lineage: Vec<usize> =
+                std::iter::successors(group, |&id| groups[id].parent).collect();
+            lineage.reverse();
+            lineage
+                .into_iter()
+                .flat_map(|id| groups[id].middleware.iter().cloned())
+                .collect::<Vec<BoxMiddleware>>()
+        };
+        let areas = (!app.unknown.is_empty()).then(|| {
+            let mut router = app.router.like();
+            let answers = std::mem::take(&mut app.unknown)
+                .into_iter()
+                .enumerate()
+                .map(|(id, unknown)| {
+                    let prefix = unknown.prefix.trim_end_matches('/');
+                    if !prefix.is_empty() {
+                        router.insert(None, prefix, id);
+                    }
+                    router.insert(None, &format!("{prefix}/*"), id);
+                    let behind = |answer: Option<BoxHandler>, status, message| {
+                        let last: BoxHandler = Arc::new(move |c| {
+                            let answer = answer.clone();
+                            Box::pin(async move {
+                                Ok(match answer {
+                                    Some(answer) => with_status(answer, c, status).await,
+                                    None => json_error(status, message),
+                                })
+                            })
+                        });
+                        Some(compose(around(Some(unknown.group)), last))
+                    };
+                    Answers {
+                        not_found: behind(
+                            unknown.not_found.or_else(|| app.answers.not_found.clone()),
+                            StatusCode::NOT_FOUND,
+                            "not found",
+                        ),
+                        method_not_allowed: behind(
+                            app.answers.method_not_allowed.clone(),
+                            StatusCode::METHOD_NOT_ALLOWED,
+                            "method not allowed",
+                        ),
+                        on_error: None,
+                    }
+                })
+                .collect();
+            Areas { router, answers }
+        });
         let routes = app
             .routes
             .into_iter()
             .map(|route| {
-                let mut lineage = Vec::new();
-                let mut group = route.group;
-                while let Some(id) = group {
-                    lineage.push(id);
-                    group = groups[id].parent;
-                }
-                let mut chain: Vec<BoxMiddleware> = lineage
-                    .iter()
-                    .rev()
-                    .flat_map(|&id| groups[id].middleware.iter().cloned())
-                    .collect();
+                let mut chain = around(route.group);
                 chain.extend(route.middleware);
                 CompiledRoute {
                     info: Arc::new(route.info),
@@ -1120,6 +1228,8 @@ impl Server {
             middleware: app.middleware.into(),
             answers: app.answers,
             body_limit: app.body_limit,
+            require_content_type: app.require_content_type,
+            areas,
             security_headers: app.security_headers,
             stop: app.stop,
         }
@@ -1155,6 +1265,7 @@ impl Server {
         let on_error = self.answers.on_error.as_ref().filter(|_| !grpc);
         let mut ctx = Context::new(req, params, route, self.body_limit, self.limits.read, conn);
         ctx.set_on_error(on_error.cloned());
+        ctx.set_require_content_type(self.require_content_type);
         let answer = match refused {
             None => Next::new(self.middleware.clone(), endpoint).run(ctx),
             Some((status, message)) => {
@@ -1209,10 +1320,23 @@ impl Server {
         res
     }
 
+    /// The answers for a path no route takes: of the innermost group around it that has some, or
+    /// else of the app.
+    fn unknown(&self, path: &str) -> (&Answers, Params) {
+        if let Some(areas) = &self.areas
+            && let Some(found) = areas.router.find(path)
+            && let Some(&(_, id)) = found.handlers.first()
+        {
+            return (&areas.answers[id], found.params);
+        }
+        (&self.answers, Vec::new())
+    }
+
     fn resolve(&self, req: &Request<crate::Inbound>) -> (Endpoint, Params, Option<Arc<RouteInfo>>) {
         let Some(found) = self.router.find(req.uri().path()) else {
-            let endpoint = Endpoint::NotFound(self.answers.not_found.clone());
-            return (endpoint, Vec::new(), None);
+            let (answers, params) = self.unknown(req.uri().path());
+            let endpoint = Endpoint::NotFound(answers.not_found.clone());
+            return (endpoint, params, None);
         };
         let method = req.method();
         let id = found
@@ -1242,13 +1366,14 @@ impl Server {
                 )
             }
             None => {
+                let (answers, params) = self.unknown(req.uri().path());
                 let allow = allow_header(found.handlers.iter().filter_map(|(m, _)| m.as_ref()));
                 let endpoint = Endpoint::Allow {
                     allow: allow.into(),
                     options: method == Method::OPTIONS,
-                    handler: self.answers.method_not_allowed.clone(),
+                    handler: answers.method_not_allowed.clone(),
                 };
-                (endpoint, found.params, None)
+                (endpoint, params, None)
             }
         }
     }

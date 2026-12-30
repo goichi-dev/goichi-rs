@@ -4,7 +4,7 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::{send, start};
 use goichi::middleware::{
@@ -15,6 +15,7 @@ use goichi::{
     App, Config, Context, Error, Next, Reply, Response, Result, StatusCode, TrustedProxies,
 };
 use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
 
@@ -504,5 +505,232 @@ async fn trusted_proxies_name_the_client() {
         })
         .await;
         assert_eq!(send(addr, "GET", "/ip", &forwarded).await.body, want);
+    }
+}
+
+fn token() -> String {
+    let exp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 60;
+    Jwt::new(SECRET)
+        .sign(&json!({ "sub": "ichi", "exp": exp }))
+        .unwrap()
+}
+
+async fn seen(addr: std::net::SocketAddr, method: &str, path: &str, known: bool) -> (u16, String) {
+    let bearer = format!("Bearer {}", token());
+    let headers = [("authorization", bearer.as_str())];
+    let r = send(addr, method, path, &headers[..usize::from(known)]).await;
+    (r.status, r.body)
+}
+
+#[tokio::test]
+async fn a_group_answers_unknown_paths_behind_its_middleware() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let count = ran.clone();
+    let addr = app(|app| {
+        app.not_found(|c: Context| async move { c.text("app") })
+            .method_not_allowed(|c: Context| async move { c.text("app method") });
+        let mut open = app.group("/open");
+        open.wrap(Jwt::new(SECRET));
+        open.get("/a", |c: Context| async move { c.text("a") });
+        let mut api = app.group("/api/:tenant");
+        api.wrap(Jwt::new(SECRET));
+        api.get("/a", |c: Context| async move { c.text("a") });
+        api.not_found(move |c: Context| {
+            count.fetch_add(1, Ordering::SeqCst);
+            async move { c.text(format!("api of {}", c.param("tenant").unwrap_or_default())) }
+        });
+        let mut inner = api.group("/inner");
+        inner.get("/b", |c: Context| async move { c.text("b") });
+        inner.guard_unknown();
+    })
+    .await;
+    let is = |status: u16, body: &str| (status, body.to_owned());
+
+    for path in [
+        "/api/x",
+        "/api/x/",
+        "/api/x/none",
+        "/API/x/none/more",
+        "/api/x/inner",
+        "/api/x/inner/none",
+    ] {
+        for method in ["GET", "POST", "HEAD"] {
+            assert_eq!(
+                seen(addr, method, path, false).await.0,
+                401,
+                "{method} {path}"
+            );
+        }
+    }
+    for method in ["DELETE", "POST"] {
+        assert_eq!(seen(addr, method, "/api/x/a", false).await.0, 401);
+        assert_eq!(
+            seen(addr, method, "/api/x/a", true).await,
+            is(405, "app method")
+        );
+    }
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+    assert_eq!(
+        seen(addr, "GET", "/api/x/none", true).await,
+        is(404, "api of x")
+    );
+    assert_eq!(seen(addr, "GET", "/api/x", true).await, is(404, "api of x"));
+    assert_eq!(
+        seen(addr, "GET", "/api/x/inner/none", true).await,
+        is(404, "app")
+    );
+    assert_eq!(seen(addr, "GET", "/api/x/a", true).await, is(200, "a"));
+    assert_eq!(
+        seen(addr, "GET", "/api/x/inner/b", true).await,
+        is(200, "b")
+    );
+    assert_eq!(seen(addr, "GET", "/api", false).await, is(404, "app"));
+    assert_eq!(
+        seen(addr, "GET", "/apis/x/none", false).await,
+        is(404, "app")
+    );
+    assert_eq!(seen(addr, "GET", "/open/none", false).await, is(404, "app"));
+    let r = send(
+        addr,
+        "DELETE",
+        "/api/x/a",
+        &[("authorization", &format!("Bearer {}", token()))],
+    )
+    .await;
+    assert_eq!(r.header("allow"), Some("GET, HEAD, OPTIONS"));
+}
+
+#[tokio::test]
+async fn a_group_without_an_answer_of_the_app_gives_goichis() {
+    let addr = app(|app| {
+        let mut all = app.group("/");
+        all.wrap(Jwt::new(SECRET));
+        all.guard_unknown();
+    })
+    .await;
+    assert_eq!(seen(addr, "GET", "/none", false).await.0, 401);
+    assert_eq!(seen(addr, "GET", "/", false).await.0, 401);
+    let none = (404, r#"{"error":"not found"}"#.to_owned());
+    assert_eq!(seen(addr, "GET", "/none", true).await, none);
+    assert_eq!(seen(addr, "GET", "/", true).await, none);
+    assert_eq!(
+        seen(addr, "GET", "/ok", false).await,
+        (200, "ok".to_owned())
+    );
+    let no = (405, r#"{"error":"method not allowed"}"#.to_owned());
+    assert_eq!(seen(addr, "POST", "/ok", true).await, no);
+}
+
+#[tokio::test]
+#[should_panic(expected = "registered twice")]
+async fn two_groups_cannot_answer_for_one_prefix() {
+    let mut app = App::new();
+    app.group("/api").guard_unknown();
+    app.group("/api/").guard_unknown();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    app.serve(listener).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_body_must_say_it_is_json_when_the_app_asks() {
+    async fn post(addr: std::net::SocketAddr, path: &str, kind: Option<&str>, body: &str) -> u16 {
+        let len = body.len().to_string();
+        let mut headers = vec![("content-length", len.as_str())];
+        headers.extend(kind.map(|k| ("content-type", k)));
+        let sent = format!("{path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n");
+        let mut raw = format!("POST {sent}");
+        for (name, value) in headers {
+            raw.push_str(&format!("{name}: {value}\r\n"));
+        }
+        raw.push_str("\r\n");
+        raw.push_str(body);
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+    #[derive(serde::Deserialize, goichi::Validate)]
+    struct Named {
+        name: String,
+    }
+    for strict in [true, false] {
+        let mut app = App::with_config(Config {
+            require_content_type: strict,
+            ..Config::default()
+        });
+        app.post("/bind", |mut c: Context| async move {
+            let named: Named = c.bind().await?;
+            c.text(named.name)
+        })
+        .post("/json", |mut c: Context| async move {
+            let named: Named = c.bind_json().await?;
+            c.text(named.name)
+        });
+        let addr = start(app).await;
+        let json = r#"{"name":"a"}"#;
+        for (kind, is_json) in [
+            (Some("application/json"), true),
+            (Some("Application/JSON; charset=utf-8"), true),
+            (Some("application/problem+json"), true),
+            (Some("application/+json"), false),
+            (Some("application/jsonx"), false),
+            (Some("text/plain"), false),
+            (Some("text/json"), false),
+            (Some("text/plain; application/json"), false),
+            (Some("json"), false),
+            (Some(""), false),
+            (None, false),
+        ] {
+            let want = if is_json || !strict { 200 } else { 400 };
+            for path in ["/bind", "/json"] {
+                assert_eq!(post(addr, path, kind, json).await, want, "{path} {kind:?}");
+            }
+        }
+        let form = Some("application/x-www-form-urlencoded");
+        assert_eq!(post(addr, "/bind", form, "name=a").await, 200);
+    }
+}
+
+#[tokio::test]
+async fn unknown_paths_pass_the_middleware_of_every_group_around_them_in_order() {
+    fn step(name: &'static str) -> impl goichi::Middleware {
+        move |c: Context, next: Next| async move {
+            let mut res = next.run(c).await;
+            let before = res
+                .headers()
+                .get("x-steps")
+                .map_or("", |v| v.to_str().unwrap());
+            let steps = format!("{name}{before}").parse().unwrap();
+            res.headers_mut().insert("x-steps", steps);
+            Ok(res)
+        }
+    }
+    for strict_slash in [false, true] {
+        let mut app = App::with_config(Config {
+            routing: goichi::RoutingConfig {
+                strict_slash,
+                ..Default::default()
+            },
+            ..Config::default()
+        });
+        let mut outer = app.group("/a");
+        outer.wrap(step("1"));
+        let mut inner = outer.group("/b");
+        inner.wrap(step("2"));
+        inner.get("/known", |c: Context| async move { c.text("known") });
+        inner.guard_unknown();
+        let addr = start(app).await;
+        for path in ["/a/b/known", "/a/b/none", "/a/b", "/a/b/"] {
+            let r = send(addr, "GET", path, &[]).await;
+            assert_eq!(r.header("x-steps"), Some("12"), "{path} {strict_slash}");
+        }
+        let r = send(addr, "GET", "/a/none", &[]).await;
+        assert_eq!((r.status, r.header("x-steps")), (404, None));
     }
 }

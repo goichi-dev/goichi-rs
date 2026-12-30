@@ -39,6 +39,7 @@ pub struct Context {
     read_timeout: Duration,
     conn: Arc<ConnState>,
     on_error: Option<OnError>,
+    require_content_type: bool,
 }
 
 impl Context {
@@ -62,11 +63,16 @@ impl Context {
             read_timeout,
             conn,
             on_error: None,
+            require_content_type: false,
         }
     }
 
     pub(crate) fn set_on_error(&mut self, on_error: Option<OnError>) {
         self.on_error = on_error;
+    }
+
+    pub(crate) fn set_require_content_type(&mut self, on: bool) {
+        self.require_content_type = on;
     }
 
     pub(crate) fn on_error(&self) -> Option<&OnError> {
@@ -235,8 +241,12 @@ impl Context {
         http_body::Body::size_hint(self.body.as_ref()?).exact()
     }
 
-    /// Reads the request body as JSON into `T`, without checking its rules as `bind` does.
+    /// Reads the request body as JSON into `T`, without checking its rules as `bind` does. With
+    /// `Config::require_content_type` a body that does not say it is JSON fails with `400`.
     pub async fn bind_json<T: DeserializeOwned>(&mut self) -> Result<T> {
+        if self.require_content_type && !self.header(CONTENT_TYPE.as_str()).is_some_and(is_json) {
+            return Err(Error::bad_request("the Content-Type is not JSON"));
+        }
         let bytes = self.body().await?;
         serde_json::from_slice(&bytes).map_err(|_| Error::bad_request("invalid JSON body"))
     }
@@ -421,6 +431,17 @@ impl Reply {
 
 pub(crate) fn decode_form(raw: &str) -> String {
     crate::router::decode(&raw.replace('+', " "))
+}
+
+/// Whether a content type is `application/json` or `application/<name>+json`.
+fn is_json(content_type: &str) -> bool {
+    let kind = content_type.split(';').next().unwrap_or("").trim();
+    let Some((app, name)) = kind.split_once('/') else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    app.eq_ignore_ascii_case("application")
+        && (name == "json" || name.strip_suffix("+json").is_some_and(|n| !n.is_empty()))
 }
 
 pub(crate) fn with_body(status: StatusCode, content_type: HeaderValue, body: Bytes) -> Response {

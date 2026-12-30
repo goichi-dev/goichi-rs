@@ -8,6 +8,19 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Security
+
+- `Cors` asked `allow_origin_fn` about any text in `Origin`, and sent it back when the function allowed it. A check by pattern or
+  by suffix can be led past with characters some browsers keep in a host name, such as `https://app.example.com'.evil.example`.
+  The function is only asked about a scheme, a host of letters, digits, `-`, `.` and `_` or an IP address, and a port.
+
+### Added
+
+- `Group::not_found` and `Group::guard_unknown`: a group answers the paths and methods below it that no route takes, behind its
+  own middleware. A client without a token could tell by a `404` which paths do not exist.
+- `Config::require_content_type`: `bind` and `bind_json` refuse a body that does not say it is JSON. By default it is still
+  tried as JSON.
+
 ## [0.0.24] - 2026-12-30
 
 ### Added

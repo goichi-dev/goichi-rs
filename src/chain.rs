@@ -156,7 +156,7 @@ impl Next {
     }
 }
 
-async fn with_status(handler: BoxHandler, c: Context, status: StatusCode) -> Response {
+pub(crate) async fn with_status(handler: BoxHandler, c: Context, status: StatusCode) -> Response {
     let mut res = settle(begin(move || handler(c))).await;
     if res.status() == StatusCode::OK && res.extensions().get::<Found>().is_none() {
         *res.status_mut() = status;
