@@ -789,6 +789,8 @@ async fn late_bytes_of_an_upstream_answer_nobody() {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         while let Ok((mut conn, _)) = listener.accept().await {
+            // Or the system holds the late bytes back until the next request is there.
+            conn.set_nodelay(true).unwrap();
             tokio::spawn(async move {
                 let mut buf = [0; 4096];
                 while let Ok(n @ 1..) = conn.read(&mut buf).await {
@@ -815,7 +817,10 @@ async fn late_bytes_of_an_upstream_answer_nobody() {
         for kind in ["same", "later"] {
             for path in [format!("/api/{kind}/{i}"), format!("/api/next/{i}")] {
                 let answer = raw_get_path(front, &path).await;
-                assert!(answer.ends_with(&path), "{path} was answered {answer}");
+                assert!(
+                    answer.ends_with(&path),
+                    "after {kind}, {path} was answered {answer}"
+                );
                 tokio::time::sleep(Duration::from_millis(15)).await;
             }
         }
