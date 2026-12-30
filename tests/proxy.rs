@@ -781,3 +781,52 @@ async fn a_page_of_an_upstream_gets_no_policy_it_did_not_send() {
     let own = send(addr, "GET", "/own", &[]).await;
     assert!(own.header("content-security-policy").is_some());
 }
+
+/// What an upstream sends after the end of its answer never answers the next request.
+#[tokio::test]
+async fn late_bytes_of_an_upstream_answer_nobody() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0; 4096];
+                while let Ok(n @ 1..) = conn.read(&mut buf).await {
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let path = head.split(' ').nth(1).unwrap_or_default();
+                    let ok = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{path}",
+                        path.len()
+                    );
+                    let late = "HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\nPOISON";
+                    let same = if path.contains("same") { late } else { "" };
+                    conn.write_all(format!("{ok}{same}").as_bytes()).await?;
+                    if path.contains("later") {
+                        tokio::time::sleep(Duration::from_millis(3)).await;
+                        conn.write_all(late.as_bytes()).await?;
+                    }
+                }
+                std::io::Result::Ok(())
+            });
+        }
+    });
+    let front = front(Proxy::builder([url(addr)]).build()).await;
+    for i in 0..15 {
+        for kind in ["same", "later"] {
+            for path in [format!("/api/{kind}/{i}"), format!("/api/next/{i}")] {
+                let answer = raw_get_path(front, &path).await;
+                assert!(answer.ends_with(&path), "{path} was answered {answer}");
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
+    }
+}
+
+async fn raw_get_path(addr: SocketAddr, path: &str) -> String {
+    let mut conn = TcpStream::connect(addr).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n");
+    conn.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    conn.read_to_string(&mut answer).await.unwrap();
+    answer
+}
