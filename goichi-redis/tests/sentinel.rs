@@ -11,6 +11,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -49,12 +50,16 @@ impl Drop for Cluster {
     }
 }
 
+/// A port below the range the system takes the ports of outgoing connections from. One from there
+/// can be gone before the server of a test listens on it.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static PORTS: AtomicU32 = AtomicU32::new(0);
+    let first = std::process::id().wrapping_mul(50);
+    (0..5000)
+        .map(|_| first.wrapping_add(PORTS.fetch_add(1, Relaxed)) % 10_000 + 20_000)
+        .map(|port| u16::try_from(port).unwrap())
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("no free port")
 }
 
 async fn wait_for<F: Future<Output = bool>>(what: &str, mut done: impl FnMut() -> F) {

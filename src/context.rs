@@ -212,8 +212,27 @@ impl Context {
             }
             ReadError::Broken => Error::bad_request("could not read request body"),
         })?;
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(trace) = self.get::<crate::middleware::Traced>() {
+            trace.read(&bytes);
+        }
         self.read = Some(bytes.clone());
         Ok(bytes)
+    }
+
+    /// Tells `trace` the body once something has read it.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn trace(&mut self, trace: crate::middleware::Traced) {
+        if let Some(read) = &self.read {
+            trace.read(read);
+        }
+        self.set(trace);
+    }
+
+    /// The size of a body that was not read yet, when the client said it.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn body_size(&self) -> Option<u64> {
+        http_body::Body::size_hint(self.body.as_ref()?).exact()
     }
 
     /// Reads the request body as JSON into `T`, without checking its rules as `bind` does.

@@ -39,7 +39,8 @@ already trusts. goichi-rs adds the layer on top.
 - Built-in middleware: `Jwt` (HMAC, or the public keys of an identity
   provider with the feature `jwt-keys`; `exp` required, `no_auth` routes exempt), `KeyAuth` and `BasicAuth` (compared in constant time), `Csrf` (no tokens),
   `Cors` (no origin allowed until listed; preflight answered before
-  auth), `RequestId`, `Logger` (a line, or a record for a log of your own), `Prometheus`, `ETag`, `Favicon`, `RateLimit` (per client address, spoofed
+  auth), `RequestId`, `Logger` (a line, or a record for a log of your own), `RequestLog` (a record of every request in batches to a database,
+  secrets masked, memory bounded), `Prometheus`, `ETag`, `Favicon`, `RateLimit` (per client address, spoofed
   forwarding headers ignored, bounded memory), `Timeout` (streams keep
   flowing past the deadline), `Compress` (gzip/deflate, files streamed
   through the encoder, never SSE or other streams), `Webhook` (HMAC
@@ -123,6 +124,14 @@ The crate [`goichi-redis`](goichi-redis) implements the store traits on Redis:
 the rate-limit, session, cache and Idempotency-Key stores and the pub/sub
 broker, with the keys and messages of goichi (Go)'s Redis modules, so Go and
 Rust apps can share one Redis.
+
+## MongoDB
+
+The crate [`goichi-mongo`](goichi-mongo) writes the [request log](#a-record-of-every-request) to MongoDB
+4.4 or later. For everything else use the official [`mongodb`](https://crates.io/crates/mongodb) crate in your
+handlers: keep one `Client` for the app, set `timeoutMS` or `serverSelectionTimeoutMS` in its address, as a query waits
+30 seconds for a server that is gone otherwise, and read the JSON of a client into types. `{"password": {"$ne": null}}` matches
+every user when it reaches a filter as `serde_json::Value` or `Document`; a `String` field refuses it.
 
 ## OpenTelemetry
 
@@ -520,6 +529,40 @@ store fails, or holds only requests in flight, requests get `503` rather than
 run without protection. Place it behind a rate limit: every key is kept for
 the TTL. Put `Compress` and `Cors` outside it, so a replay has their headers
 for the client that asks.
+
+### A record of every request
+
+`RequestLog` hands a record of each request to a `RequestLogWriter`: time, duration, method, path, query, route,
+status, address, user agent, request ID and sizes, and with `bodies` what was read and answered. The crate
+[`goichi-mongo`](goichi-mongo) has one for MongoDB; for another place it is a trait with one method.
+
+```rust
+let requests = RequestLog::new(writer)
+    .bodies(true)
+    .secrets(["national_id"])
+    .skip_paths(["/healthz"]);
+
+let mut app = App::new();
+app.wrap(requests.clone());
+app.listen(":3000").await?;
+requests.close().await;
+```
+
+- A request never waits for it. Records go into a queue and one task writes them, up to 500 at a time and a
+  second later at most.
+- Its memory is bounded: the queue takes 16 MiB (`max_bytes`). While the database is away the records wait
+  there; what does not fit is dropped, counted in `stats()` and reported once a minute on standard error.
+- Secrets are masked in JSON, forms, the query and route parameters: names that contain `password`, `secret`,
+  `api_key` or `credential` or end in `token`, some more such as `otp` and `pin`, and your `secrets`. Headers are not
+  kept, and neither are bodies of other types, compressed ones and streams. A secret inside a text, such as a
+  password written into a GraphQL query, is not seen.
+- Bodies are personal data: leave `bodies` off unless you need them, name what must not be stored and limit who can
+  read the log. A body longer than 64 KiB (`max_body`) is cut and marked.
+- `RequestLog::note(&c, "user", id)` in a handler or in middleware behind it adds a value of your own.
+- Wrap it around what may answer by itself, such as `Jwt`, and inside `Compress`.
+- A client that leaves before its answer is recorded with status `499`.
+
+Not in a Worker, which has no place for the queue.
 
 ### Response cache
 

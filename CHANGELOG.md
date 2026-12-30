@@ -8,6 +8,13 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- `middleware::RequestLog`: a record of every request, with the bodies when asked, handed in batches to a `RequestLogWriter`.
+  Requests never wait for it, the values of secret names are masked, and the queue is bounded by its size: what does not
+  fit while the writer is away is dropped and counted.
+- The crate `goichi-mongo` writes that log to MongoDB 4.4 or later; it has [a changelog of its own](goichi-mongo/CHANGELOG.md).
+
 ### Changed
 
 - Each request costs less: the end of a request no longer polls its HTTP/1 connection a second time, the security headers

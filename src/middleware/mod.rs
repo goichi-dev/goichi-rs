@@ -16,9 +16,13 @@ mod jwt;
 mod kept;
 mod key_auth;
 mod logger;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod masked;
 mod prometheus;
 pub(crate) mod ratelimit;
 mod request_id;
+#[cfg(not(target_family = "wasm"))]
+mod request_log;
 mod secret;
 mod timeout;
 mod webhook;
@@ -41,11 +45,19 @@ pub use jwt::PublicKey;
 pub use jwt::{Algorithm, Claims, Jwt};
 pub use key_auth::KeyAuth;
 pub use logger::{LogRecord, Logger};
+#[cfg(not(target_family = "wasm"))]
+pub use masked::KeptBody;
 pub use prometheus::Prometheus;
 pub use ratelimit::{RateLimit, RateLimitStore};
 #[cfg(target_family = "wasm")]
 pub(crate) use ratelimit::{group, too_many};
 pub use request_id::{RequestId, RequestIdValue};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use request_log::Traced;
+#[cfg(not(target_family = "wasm"))]
+pub use request_log::{
+    RejectedRecords, RequestLog, RequestLogStats, RequestLogWriter, RequestRecord,
+};
 pub use timeout::Timeout;
 pub use webhook::{Webhook, WebhookScheme};
 

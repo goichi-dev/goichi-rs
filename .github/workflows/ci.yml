@@ -26,8 +26,10 @@ jobs:
         include:
           - rust: '1.89'
             redis: redis:7.0-alpine@sha256:c9d92d840fd011c908f040592857c724ae6d877f2aba5c40ad963276507386b2
+            mongo: mongo:4.4.30@sha256:4be76f674fc4b27859816811b8baa3c51830eb1dbf4ca81a51e26b79edd662ef
           - rust: stable
             redis: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+            mongo: mongo:9.0.9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
     services:
       redis:
         image: ${{ matrix.redis }}
@@ -53,7 +55,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: build (all features)
-        run: cargo build --workspace --all-targets --all-features --locked
+        run: cargo test --workspace --all-features --locked --no-run
 
       - name: Pebble for the autotls test
         run: |
@@ -64,6 +66,11 @@ jobs:
         env:
           IMAGE: ${{ matrix.redis }}
         run: echo "GOICHI_REDIS_SERVER=$(bash goichi-redis/tests/server.sh "$IMAGE" "$(mktemp -d)")" >> "$GITHUB_ENV"
+
+      - name: mongod for the failover tests
+        env:
+          IMAGE: ${{ matrix.mongo }}
+        run: echo "GOICHI_MONGO_SERVER=$(bash goichi-mongo/tests/server.sh "$IMAGE" "$(mktemp -d)")" >> "$GITHUB_ENV"
 
       - name: test
         run: cargo test --workspace --all-features --locked
