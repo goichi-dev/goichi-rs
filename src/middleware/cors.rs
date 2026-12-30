@@ -87,7 +87,8 @@ impl Cors {
 
     /// Decides on an origin that `allow_origins` does not list. Compare the whole origin: a check
     /// for a suffix without its leading dot also allows `https://evilexample.com`. It is never
-    /// asked about `null`, which any site can send from a sandboxed frame.
+    /// asked about `null`, which any site can send from a sandboxed frame, nor about a text that is
+    /// not written as an origin, such as `https://app.example.com'.evil.example`.
     pub fn allow_origin_fn(
         mut self,
         allowed: impl Fn(&str) -> bool + Send + Sync + 'static,
@@ -156,7 +157,7 @@ impl Cors {
         let answer = match listed {
             Some(any) if any == "*" => "*",
             Some(_) => origin,
-            None if origin == "null" => return None,
+            None if !well_formed(origin) => return None,
             None if self.origin_fn.as_ref().is_some_and(|f| f(origin)) => origin,
             None => return None,
         };
@@ -175,6 +176,39 @@ impl Cors {
             }
         }
     }
+}
+
+/// Whether a text is written as browsers write an origin: a scheme, a host and maybe a port. The
+/// host has only the characters of names and addresses, since Safari keeps others in a host, and
+/// those get past many patterns.
+fn well_formed(origin: &str) -> bool {
+    let Some((scheme, host)) = origin.split_once("://") else {
+        return false;
+    };
+    let alnum = |c: char| c.is_ascii_alphanumeric();
+    if origin.len() > 320
+        || !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !scheme.chars().all(|c| alnum(c) || "+-.".contains(c))
+    {
+        return false;
+    }
+    let (host, port, extra) = match host.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((address, "")) => (address, None, ":."),
+            Some((address, port)) => match port.strip_prefix(':') {
+                Some(port) => (address, Some(port), ":."),
+                None => return false,
+            },
+            None => return false,
+        },
+        None => match host.split_once(':') {
+            Some((name, port)) => (name, Some(port), "-._"),
+            None => (host, None, "-._"),
+        },
+    };
+    !host.is_empty()
+        && host.chars().all(|c| alnum(c) || extra.contains(c))
+        && port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn list<I, S>(items: I) -> HeaderValue

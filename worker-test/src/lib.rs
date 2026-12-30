@@ -243,6 +243,13 @@ pub fn app() -> App {
         c.text("for the admin")
     })
     .wrap(Jwt::new(SECRET));
+    let mut guarded = app.group("/guarded/:of");
+    guarded.wrap(Jwt::new(SECRET));
+    guarded
+        .get("/data", |c: Context| async move { c.text("data") })
+        .not_found(|c: Context| async move {
+            c.text(format!("not of {}", c.param("of").unwrap_or_default()))
+        });
     app.get("/names", |c: Context| async move { c.text("ok") })
         .wrap(AllowedHosts::new(["app.test"]));
     app.get("/cors", |c: Context| async move { c.text("ok") })

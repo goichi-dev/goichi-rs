@@ -39,6 +39,11 @@ impl Router {
         }
     }
 
+    /// An empty router that matches paths the same way.
+    pub fn like(&self) -> Self {
+        Self::new(self.strict_slash, self.case_sensitive)
+    }
+
     fn start<'p>(&self, path: &'p str) -> Option<&'p str> {
         let trimmed = path.strip_prefix('/').unwrap_or(path);
         (!trimmed.is_empty()).then_some(trimmed)
