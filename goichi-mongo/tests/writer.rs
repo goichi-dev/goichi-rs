@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,18 @@ use goichi_mongo::mongodb::{Client, Collection, IndexModel};
 use tokio::time::sleep;
 
 const RECOVERY: Duration = Duration::from_secs(40);
+
+/// A port below the range the system takes the ports of outgoing connections from. One from there
+/// can be gone before the server of a test listens on it.
+fn free_port() -> u16 {
+    static PORTS: AtomicU32 = AtomicU32::new(0);
+    let first = std::process::id().wrapping_mul(50);
+    (0..5000)
+        .map(|_| first.wrapping_add(PORTS.fetch_add(1, Relaxed)) % 10_000 + 20_000)
+        .map(|port| u16::try_from(port).unwrap())
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("no free port")
+}
 
 struct ReplicaSet {
     dir: PathBuf,
@@ -46,13 +59,15 @@ impl ReplicaSet {
             dir: std::env::temp_dir().join(id),
             nodes: HashMap::new(),
         };
-        // Held together, so that no port is given twice.
-        let ports = [(); 3].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
-        let ports = ports.map(|l| l.local_addr().unwrap().port());
+        let ports = [(); 3].map(|()| free_port());
         for port in ports {
             let data = set.dir.join(port.to_string());
             std::fs::create_dir_all(&data).unwrap();
+            // Without the two timeouts a secondary reads for up to a minute from a primary that hangs,
+            // and no write reaches a majority until it asks the new one.
             let child = Command::new(&program)
+                .args(["--setParameter", "oplogNetworkTimeoutBufferSeconds=1"])
+                .args(["--setParameter", "oplogInitialFindMaxSeconds=2"])
                 .args(["--replSet", "probe", "--bind_ip", "127.0.0.1"])
                 .args(["--port", &port.to_string(), "--oplogSize", "64"])
                 .args(["--wiredTigerCacheSizeGB", "0.25", "--dbpath"])
@@ -75,6 +90,14 @@ impl ReplicaSet {
             } },
         )
         .await;
+        // A member that still copies the data of the primary cannot take its place.
+        for port in ports {
+            let start = Instant::now();
+            while !set.ready(port).await {
+                assert!(start.elapsed() < RECOVERY, "{port} is not ready");
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
         set.primary().await;
         Some(set)
     }
@@ -85,6 +108,13 @@ impl ReplicaSet {
             assert!(start.elapsed() < RECOVERY, "{command}: {e}");
             sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    async fn ready(&self, port: u16) -> bool {
+        let hello = run(port, doc! { "hello": 1 }).await.unwrap_or_default();
+        ["isWritablePrimary", "secondary"]
+            .iter()
+            .any(|state| hello.get_bool(state).unwrap_or(false))
     }
 
     async fn primary(&self) -> u16 {

@@ -55,7 +55,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: build (all features)
-        run: cargo build --workspace --all-targets --all-features --locked
+        run: cargo test --workspace --all-features --locked --no-run
 
       - name: Pebble for the autotls test
         run: |
