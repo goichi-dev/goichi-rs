@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,10 +12,12 @@ pub(crate) struct Limits {
     pub(crate) requests: Option<usize>,
 }
 
-pub(crate) struct ConnState;
+pub(crate) struct ConnState {
+    pub(crate) peer: Option<SocketAddr>,
+}
 
 impl ConnState {
-    pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self)
+    pub(crate) fn new(peer: Option<SocketAddr>) -> Arc<Self> {
+        Arc::new(Self { peer })
     }
 }

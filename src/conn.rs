@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -96,6 +96,7 @@ impl Open {
 /// stop, within its limit, while one of them holds it.
 pub(crate) struct ConnState {
     pub(crate) stop: Stop,
+    pub(crate) peer: Option<SocketAddr>,
     _open: Option<Open>,
     requests: AtomicUsize,
     used_up: Notify,
@@ -108,12 +109,20 @@ pub(crate) struct ConnState {
     idle_since: AtomicU64,
     first_byte: AtomicU64,
     reader: AtomicWaker,
+    polled: AtomicBool,
+    quiet: AtomicBool,
 }
 
 impl ConnState {
-    pub(crate) fn new(limits: Limits, stop: Stop, open: Option<Open>) -> Arc<Self> {
+    pub(crate) fn new(
+        limits: Limits,
+        stop: Stop,
+        open: Option<Open>,
+        peer: SocketAddr,
+    ) -> Arc<Self> {
         Arc::new(Self {
             stop,
+            peer: Some(peer),
             _open: open,
             requests: AtomicUsize::new(0),
             used_up: Notify::new(),
@@ -126,7 +135,26 @@ impl ConnState {
             idle_since: AtomicU64::new(0),
             first_byte: AtomicU64::new(0),
             reader: AtomicWaker::new(),
+            polled: AtomicBool::new(false),
+            quiet: AtomicBool::new(false),
         })
+    }
+
+    /// Runs the task of the connection. When its last request ends, the reader has to look at
+    /// its deadline again. On HTTP/1 that happens inside a poll that reads on by itself, and
+    /// waking the task there would poll it once more for every request.
+    pub(crate) async fn drive(&self, conn: impl Future<Output = ()>) {
+        tokio::pin!(conn);
+        std::future::poll_fn(|cx| {
+            self.polled.store(true, Ordering::SeqCst);
+            let done = conn.as_mut().poll(cx);
+            self.polled.store(false, Ordering::SeqCst);
+            if done.is_pending() && self.quiet.swap(false, Ordering::SeqCst) {
+                cx.waker().wake_by_ref();
+            }
+            done
+        })
+        .await;
     }
 
     fn now(&self) -> u64 {
@@ -212,13 +240,22 @@ impl ConnState {
 
 pub(crate) struct Active(Arc<ConnState>);
 
+impl Active {
+    pub(crate) fn state(&self) -> &ConnState {
+        &self.0
+    }
+}
+
 impl Drop for Active {
     fn drop(&mut self) {
         let state = &self.0;
+        state.idle_since.store(state.now(), Ordering::SeqCst);
         if state.active.fetch_sub(1, Ordering::SeqCst) == 1 {
-            state.idle_since.store(state.now(), Ordering::SeqCst);
             state.first_byte.store(UNSET, Ordering::SeqCst);
-            state.reader.wake();
+            state.quiet.store(true, Ordering::SeqCst);
+            if !state.polled.load(Ordering::SeqCst) {
+                state.reader.wake();
+            }
         }
     }
 }
@@ -361,6 +398,7 @@ impl<I: AsyncRead + Unpin> AsyncRead for Guarded<I> {
             Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
             Poll::Pending => {
                 this.state.reader.register(cx.waker());
+                this.state.quiet.store(false, Ordering::SeqCst);
                 let Some(deadline) = this.read_deadline(cx) else {
                     return Poll::Pending;
                 };
@@ -430,5 +468,94 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Guarded<I> {
                 ready
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::{Wake, Waker};
+
+    use tokio::io::duplex;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn state() -> Arc<ConnState> {
+        let limits = Limits {
+            read: Duration::from_secs(60),
+            write: Duration::from_secs(60),
+            idle: Duration::from_secs(120),
+            requests: None,
+        };
+        let peer = SocketAddr::from(([127, 0, 0, 1], 1));
+        ConnState::new(limits, Stop::new(Duration::from_secs(5)), None, peer)
+    }
+
+    /// Polls a connection once in which a request ends, and says how often its task was woken.
+    fn wakes(reads_on: bool) -> (usize, bool) {
+        let state = state();
+        let (_client, io) = duplex(64);
+        let mut io = Guarded::new(io, state.clone());
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(count.clone());
+        let mut active = Some(state.begin());
+        let conn = std::future::poll_fn(|cx| {
+            let mut buf = [0; 8];
+            let mut buf = ReadBuf::new(&mut buf);
+            assert!(Pin::new(&mut io).poll_read(cx, &mut buf).is_pending());
+            active = None;
+            if reads_on {
+                assert!(Pin::new(&mut io).poll_read(cx, &mut buf).is_pending());
+            }
+            Poll::Pending
+        });
+        {
+            let driven = std::pin::pin!(state.drive(conn));
+            assert!(driven.poll(&mut Context::from_waker(&waker)).is_pending());
+        }
+        let far = Instant::now() + Duration::from_secs(1000);
+        let armed = io.read_sleep.deadline() < far;
+        (count.0.load(Ordering::SeqCst), armed)
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_reads_on_is_not_polled_again() {
+        assert_eq!(wakes(true), (0, true));
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_does_not_read_on_is_woken_to_arm_its_deadline() {
+        assert_eq!(wakes(false), (1, false));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_ends_elsewhere_wakes_the_reader() {
+        let state = state();
+        let (_client, io) = duplex(64);
+        let mut io = Guarded::new(io, state.clone());
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(count.clone());
+        let active = state.begin();
+        let conn = std::future::poll_fn(|cx| {
+            let mut buf = [0; 8];
+            Pin::new(&mut io)
+                .poll_read(cx, &mut ReadBuf::new(&mut buf))
+                .map(drop)
+        });
+        let mut driven = std::pin::pin!(state.drive(conn));
+        let cx = &mut Context::from_waker(&waker);
+        assert!(driven.as_mut().poll(cx).is_pending());
+        drop(active);
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+        assert!(driven.as_mut().poll(cx).is_pending());
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
     }
 }

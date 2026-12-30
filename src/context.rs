@@ -18,8 +18,8 @@ use hyper::{HeaderMap, Method, Request, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-const JSON: &str = "application/json";
-const TEXT: &str = "text/plain; charset=utf-8";
+static JSON: HeaderValue = HeaderValue::from_static("application/json");
+static TEXT: HeaderValue = HeaderValue::from_static("text/plain; charset=utf-8");
 
 #[cfg(feature = "proxy")]
 pub(crate) enum RequestBody {
@@ -65,9 +65,8 @@ impl Context {
         }
     }
 
-    pub(crate) fn with_on_error(mut self, on_error: Option<OnError>) -> Self {
+    pub(crate) fn set_on_error(&mut self, on_error: Option<OnError>) {
         self.on_error = on_error;
-        self
     }
 
     pub(crate) fn on_error(&self) -> Option<&OnError> {
@@ -149,10 +148,7 @@ impl Context {
     /// The address of the client's TCP connection. Behind a reverse proxy
     /// this is the proxy, not the end user.
     pub fn remote_addr(&self) -> Option<std::net::SocketAddr> {
-        self.parts
-            .extensions
-            .get::<crate::app::RemoteAddr>()
-            .map(|a| a.0)
+        self.conn.peer
     }
 
     /// The TLS connection the request arrived on, or `None` on a plain
@@ -375,12 +371,16 @@ impl Reply {
     pub fn json<T: Serialize + ?Sized>(self, value: &T) -> Result<Response> {
         let status = self.final_status()?;
         let body = serde_json::to_vec(value)?;
-        Ok(with_body(status, JSON, body.into()))
+        Ok(with_body(status, JSON.clone(), body.into()))
     }
 
     /// Finishes the response with a plain-text body.
     pub fn text(self, body: impl Into<String>) -> Result<Response> {
-        Ok(with_body(self.final_status()?, TEXT, body.into().into()))
+        Ok(with_body(
+            self.final_status()?,
+            TEXT.clone(),
+            body.into().into(),
+        ))
     }
 
     pub(crate) fn empty(self) -> Result<Response> {
@@ -404,11 +404,10 @@ pub(crate) fn decode_form(raw: &str) -> String {
     crate::router::decode(&raw.replace('+', " "))
 }
 
-pub(crate) fn with_body(status: StatusCode, content_type: &'static str, body: Bytes) -> Response {
+pub(crate) fn with_body(status: StatusCode, content_type: HeaderValue, body: Bytes) -> Response {
     let mut res = Response::new(body.into());
     *res.status_mut() = status;
-    res.headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    res.headers_mut().insert(CONTENT_TYPE, content_type);
     res
 }
 
@@ -420,7 +419,7 @@ pub(crate) fn empty(status: StatusCode) -> Response {
 
 pub(crate) fn json_error(status: StatusCode, message: &str) -> Response {
     let body = serde_json::to_vec(&serde_json::json!({ "error": message })).unwrap_or_default();
-    let mut res = with_body(status, JSON, body.into());
+    let mut res = with_body(status, JSON.clone(), body.into());
     res.extensions_mut()
         .insert(Refusal(Arc::new(Error::new(status, message))));
     res

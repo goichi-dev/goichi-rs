@@ -8,6 +8,16 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- Each request costs less: the end of a request no longer polls its HTTP/1 connection a second time, the security headers
+  are not built again for every response, and the address of the client is kept once for each connection.
+
+### Fixed
+
+- An HTTP/2 connection could be closed as idle in the moment its last request ended, when that request had run longer than
+  `Config::idle_timeout`.
+
 ## [0.0.23] - 2026-12-29
 
 ### Security

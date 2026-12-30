@@ -10,7 +10,8 @@ use bytes::Bytes;
 use hyper::header::{
     ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH,
     CONTENT_LOCATION, CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HOST, HeaderName,
-    HeaderValue, LAST_MODIFIED, STRICT_TRANSPORT_SECURITY, TRAILER, TRANSFER_ENCODING,
+    HeaderValue, LAST_MODIFIED, REFERRER_POLICY, STRICT_TRANSPORT_SECURITY, TRAILER,
+    TRANSFER_ENCODING, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS, X_XSS_PROTECTION,
 };
 #[cfg(not(target_family = "wasm"))]
 use hyper::service::service_fn;
@@ -45,16 +46,13 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 #[cfg(not(target_family = "wasm"))]
 const CUT_WAIT: Duration = Duration::from_secs(1);
 
-const SECURITY_HEADERS: [(&str, &str); 4] = [
-    ("x-content-type-options", "nosniff"),
-    ("x-frame-options", "DENY"),
-    ("referrer-policy", "no-referrer"),
-    ("x-xss-protection", "0"),
+static SECURITY_HEADERS: [(HeaderName, HeaderValue); 4] = [
+    (X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+    (X_FRAME_OPTIONS, HeaderValue::from_static("DENY")),
+    (REFERRER_POLICY, HeaderValue::from_static("no-referrer")),
+    (X_XSS_PROTECTION, HeaderValue::from_static("0")),
 ];
 const CONTENT_POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline';";
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RemoteAddr(pub std::net::SocketAddr);
 
 /// How paths are matched against routes.
 #[derive(Clone, Debug, Default)]
@@ -947,23 +945,23 @@ pub(crate) async fn serve_connection<I>(
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let stop = server.stop.clone();
-    let state = ConnState::new(server.limits, stop.clone(), open);
+    let state = ConnState::new(server.limits, stop.clone(), open, peer);
     let conn_state = state.clone();
+    let driven = state.clone();
     let io = Guarded::new(io, state.clone());
     let service = service_fn(move |mut req: Request<crate::Inbound>| {
         let active = state.begin();
         let close = state.is_last_request() && req.version() < Version::HTTP_2;
         let get = req.method() == Method::GET;
-        req.extensions_mut().insert(RemoteAddr(peer));
         if let Some(tls) = &tls {
             req.extensions_mut().insert(tls.clone());
         }
         let server = server.clone();
-        let state = state.clone();
+        let answer = server.handle(req, state.clone());
         async move {
-            let mut res = server.handle(req, state.clone()).await;
+            let mut res = answer.await;
             if res.status() == StatusCode::SWITCHING_PROTOCOLS {
-                state.upgrade();
+                active.state().upgrade();
             } else if close {
                 res.headers_mut()
                     .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
@@ -972,30 +970,33 @@ pub(crate) async fn serve_connection<I>(
             Ok::<_, Infallible>(res.map(|body| ActiveBody::new(body, active, events)))
         }
     });
-    let builder = auto::Builder::new(TokioExecutor::new());
-    let conn = builder.serve_connection_with_upgrades(TokioIo::new(io), service);
-    tokio::pin!(conn);
-    let stopping = Stopping::new(stop.clone());
-    tokio::pin!(stopping);
-    let used_up = tokio::select! {
-        biased;
-        _ = conn.as_mut() => return,
-        _ = stopping.as_mut() => false,
-        _ = conn_state.used_up() => true,
-    };
-    conn.as_mut().graceful_shutdown();
-    if used_up {
-        tokio::select! {
+    let conn = async move {
+        let builder = auto::Builder::new(TokioExecutor::new());
+        let conn = builder.serve_connection_with_upgrades(TokioIo::new(io), service);
+        tokio::pin!(conn);
+        let stopping = Stopping::new(stop.clone());
+        tokio::pin!(stopping);
+        let used_up = tokio::select! {
             biased;
             _ = conn.as_mut() => return,
-            _ = stopping => {}
+            _ = stopping.as_mut() => false,
+            _ = conn_state.used_up() => true,
+        };
+        conn.as_mut().graceful_shutdown();
+        if used_up {
+            tokio::select! {
+                biased;
+                _ = conn.as_mut() => return,
+                _ = stopping => {}
+            }
         }
-    }
-    tokio::select! {
-        biased;
-        _ = conn => {}
-        _ = stop.time_up(|| conn_state.is_busy()) => {}
-    }
+        tokio::select! {
+            biased;
+            _ = conn => {}
+            _ = stop.time_up(|| conn_state.is_busy()) => {}
+        }
+    };
+    driven.drive(conn).await;
 }
 
 impl Group<'_> {
@@ -1065,12 +1066,20 @@ impl Server {
             let policy = HeaderValue::from_str(&docs.policy()).expect("a policy is a header");
             let spec_path = docs.spec_path();
             for (path, content_type, body) in [
-                (spec_path, "application/json", spec),
-                (docs.path.clone(), "text/html; charset=utf-8", page),
+                (
+                    spec_path,
+                    HeaderValue::from_static("application/json"),
+                    spec,
+                ),
+                (
+                    docs.path.clone(),
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                    page,
+                ),
             ] {
                 let policy = policy.clone();
                 let handler: BoxHandler = Arc::new(move |_| {
-                    let mut res = with_body(StatusCode::OK, content_type, body.clone());
+                    let mut res = with_body(StatusCode::OK, content_type.clone(), body.clone());
                     res.headers_mut()
                         .insert(CONTENT_SECURITY_POLICY, policy.clone());
                     Box::pin(async move { Ok(res) }) as BoxFuture<_>
@@ -1116,12 +1125,13 @@ impl Server {
         }
     }
 
-    pub(crate) async fn handle(
-        &self,
-        req: Request<crate::Inbound>,
+    /// The request goes into the `Context` before the future is made, which so holds no copy of
+    /// it. What the app wrote runs when the future is polled.
+    pub(crate) fn handle(
+        self: Arc<Self>,
+        mut req: Request<crate::Inbound>,
         conn: Arc<ConnState>,
-    ) -> Response {
-        let mut req = req;
+    ) -> impl Future<Output = Response> + Send + 'static {
         let normal = crate::path::normalize(req.uri());
         let refused = match normal {
             Err(_) => Some((StatusCode::URI_TOO_LONG, "request target too long")),
@@ -1143,28 +1153,40 @@ impl Server {
         let bodyless = req.method() == Method::HEAD && req.version() == Version::HTTP_2;
         let (endpoint, params, route) = self.resolve(&req);
         let on_error = self.answers.on_error.as_ref().filter(|_| !grpc);
-        let ctx = Context::new(req, params, route, self.body_limit, self.limits.read, conn)
-            .with_on_error(on_error.cloned());
-        let mut res = match refused {
-            None => Next::new(self.middleware.clone(), endpoint).run(ctx).await,
+        let mut ctx = Context::new(req, params, route, self.body_limit, self.limits.read, conn);
+        ctx.set_on_error(on_error.cloned());
+        let answer = match refused {
+            None => Next::new(self.middleware.clone(), endpoint).run(ctx),
             Some((status, message)) => {
                 let res = json_error(status, message);
-                match on_error {
+                let res = match on_error {
                     Some(on_error) => answer_error(on_error, res),
                     None => res,
-                }
+                };
+                Box::pin(std::future::ready(res)) as BoxFuture<Response>
             }
         };
+        async move {
+            let res = answer.await;
+            self.finish(res, grpc, bodyless, hsts)
+        }
+    }
+
+    fn finish(
+        &self,
+        mut res: Response,
+        grpc: bool,
+        bodyless: bool,
+        hsts: Option<HeaderValue>,
+    ) -> Response {
         if grpc {
             res = grpc_status(res);
         }
         let own = res.extensions().get::<Proxied>().is_none();
         let headers = res.headers_mut();
         if self.security_headers {
-            for (name, value) in SECURITY_HEADERS {
-                headers
-                    .entry(HeaderName::from_static(name))
-                    .or_insert(HeaderValue::from_static(value));
+            for (name, value) in &SECURITY_HEADERS {
+                headers.entry(name).or_insert_with(|| value.clone());
             }
             if let Some(hsts) = hsts {
                 headers.entry(STRICT_TRANSPORT_SECURITY).or_insert(hsts);
