@@ -13,7 +13,7 @@ use worker::wasm_bindgen::prelude::wasm_bindgen;
 use worker::wasm_bindgen::{self, JsCast, JsValue};
 use worker::{EncodeBody, ResponseBody, web_sys};
 
-use crate::app::{RemoteAddr, Server};
+use crate::app::Server;
 use crate::chain::Found;
 use crate::conn::ConnState;
 use crate::{App, Body, Context, Error, Inbound, Result};
@@ -99,7 +99,7 @@ impl Worker {
     pub fn warm(&self) {
         let mut req = Request::new(Inbound::new(Body::empty()));
         *req.uri_mut() = hyper::Uri::from_static("/goichi-warm-up");
-        let mut answer = std::pin::pin!(self.0.handle(req, ConnState::new()));
+        let mut answer = std::pin::pin!(self.0.handle(req, ConnState::new(None)));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let _ = answer.as_mut().poll(&mut cx);
     }
@@ -119,11 +119,10 @@ impl Worker {
             .get("cf-connecting-ip")
             .and_then(|v| v.to_str().ok()?.parse().ok())
             .unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
-        req.extensions_mut()
-            .insert(RemoteAddr(SocketAddr::new(peer, 0)));
         req.extensions_mut().insert(env);
         req.extensions_mut().insert(Arc::new(ctx));
-        let res = self.0.handle(req, ConnState::new()).await;
+        let conn = ConnState::new(Some(SocketAddr::new(peer, 0)));
+        let res = self.0.handle(req, conn).await;
         let (mut parts, body) = res.into_parts();
         let encode = match parts.extensions.remove::<EncodeBody>() {
             None if parts.headers.contains_key(CONTENT_ENCODING) => EncodeBody::Manual,
