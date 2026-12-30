@@ -17,7 +17,7 @@ mod kept;
 mod key_auth;
 mod logger;
 #[cfg(not(target_family = "wasm"))]
-mod masked;
+pub(crate) mod masked;
 mod prometheus;
 pub(crate) mod ratelimit;
 mod request_id;

@@ -2,7 +2,7 @@ name: Publish
 
 on:
   push:
-    tags: ['v*', 'goichi-macros-v*', 'goichi-otel-v*', 'goichi-redis-v*']
+    tags: ['v*', 'goichi-macros-v*', 'goichi-mongo-v*', 'goichi-otel-v*', 'goichi-redis-v*']
 
 permissions:
   contents: read
@@ -46,6 +46,7 @@ jobs:
         run: |
           case "$TAG" in
             goichi-macros-v*) package=goichi-macros; want=${TAG#goichi-macros-v} ;;
+            goichi-mongo-v*) package=goichi-mongo; want=${TAG#goichi-mongo-v} ;;
             goichi-otel-v*) package=goichi-otel; want=${TAG#goichi-otel-v} ;;
             goichi-redis-v*) package=goichi-redis; want=${TAG#goichi-redis-v} ;;
             v*) package=goichi; want=${TAG#v} ;;

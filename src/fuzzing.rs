@@ -25,7 +25,7 @@ use crate::context::decode_form;
 use crate::file::{ByteRange, attachment, clean_name, parse_range};
 use crate::forwarded::{Cidr, canonical, client_ip};
 use crate::middleware::{
-    AllowedHosts, BasicAuth, Csrf, Jwt, KeyAuth, cache, compress, idempotency,
+    AllowedHosts, BasicAuth, Csrf, Jwt, KeyAuth, cache, compress, idempotency, masked,
 };
 use crate::path::normalize;
 use crate::redirect::{check_external_url, check_local_path};
@@ -562,6 +562,72 @@ pub fn connection(data: &[u8]) {
     );
 }
 
+/// A body the request log keeps is the one that was sent, but for the values of secret names. The
+/// same holds for a form, and neither is longer than its limit.
+pub fn log(data: &[u8]) {
+    const LIMIT: usize = 64;
+    fn masked(names: &masked::SecretNames, v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(o) => o.iter_mut().for_each(|(k, v)| {
+                if names.has(k) {
+                    *v = "***".into();
+                } else {
+                    masked(names, v);
+                }
+            }),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|v| masked(names, v)),
+            _ => {}
+        }
+    }
+    let names = masked::SecretNames::new(["t"]);
+    for limit in [LIMIT, usize::MAX >> 8] {
+        let Some(kept) = names.body("application/json", data, limit) else {
+            return;
+        };
+        assert!(kept.text.len() <= limit, "longer than the limit");
+        let Ok(mut want) = serde_json::from_slice::<serde_json::Value>(data) else {
+            assert!(
+                kept.text.is_empty() || kept.cut || is_json(data),
+                "kept a broken body"
+            );
+            continue;
+        };
+        masked(&names, &mut want);
+        if limit > LIMIT {
+            assert!(!kept.cut, "cut without need");
+        }
+        if !kept.cut {
+            let got = serde_json::from_str::<serde_json::Value>(&kept.text);
+            assert!(got.is_ok_and(|got| got == want), "kept another body");
+        }
+    }
+    let text = String::from_utf8_lossy(data);
+    let kept = names.form(&text, usize::MAX >> 8);
+    let pairs = |raw: &str| -> Vec<(String, String)> {
+        raw.split('&')
+            .filter(|p| !p.is_empty())
+            .map(|p| p.split_once('=').unwrap_or((p, "")))
+            .map(|(k, v)| (decode_form(k), v.to_owned()))
+            .collect()
+    };
+    let (sent, kept) = (pairs(&text), pairs(&kept.text));
+    assert_eq!(sent.len(), kept.len(), "pairs came or went");
+    for ((name, value), (kept_name, kept)) in sent.iter().zip(&kept) {
+        assert_eq!(name, kept_name, "another name");
+        let secret = name == "code" || names.has(name);
+        assert!(value == kept || kept == "***", "another value");
+        assert!(
+            !secret || kept == "***" || value.is_empty(),
+            "a secret is kept"
+        );
+    }
+}
+
+/// Whether the parser of the log takes it, which reads no numbers.
+fn is_json(data: &[u8]) -> bool {
+    serde_json::from_slice::<serde::de::IgnoredAny>(data).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,6 +669,8 @@ mod tests {
         b"x:goichi-basicauth-no-such-user",
         b"Basic dXNlcjpwYTpzcw==",
         br#"{"alg":"ES256","kid":"RS256"}"#,
+        br#"{"password":"hunter2","a":[1,{"\u0074":{"b":"}"}},null,"x\\"],"token":[[]]}"#,
+        b"pass%77ord=x&user%5Bt%5D=y&code=z&a=b",
         br#"{"kty":"EC","crv":"P-256","x":"AA","y":"AA","alg":"ES256"}"#,
         b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11\x11",
         b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0",
@@ -663,6 +731,11 @@ mod tests {
     #[test]
     fn paths_hold() {
         run(path);
+    }
+
+    #[test]
+    fn the_log_keeps_no_secret() {
+        run(log);
     }
 
     #[test]

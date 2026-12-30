@@ -82,7 +82,7 @@ impl SecretNames {
     }
 
     /// Whether `name`, or a part of it such as in `user[password]` or `user.password`, is secret.
-    fn has(&self, name: &str) -> bool {
+    pub(crate) fn has(&self, name: &str) -> bool {
         self.one(name)
             || name.contains(['[', ']', '.'])
                 && name
