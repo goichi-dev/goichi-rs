@@ -202,7 +202,9 @@ async fn outlives_the_primary(how: &str) {
         sent += 1;
         sleep(Duration::from_millis(1)).await;
         match gone {
-            None if start.elapsed() > Duration::from_secs(1) => {
+            // MongoDB 4.4 keeps the first insert into a collection waiting for 30 s when the primary
+            // freezes while it makes the collection.
+            None if start.elapsed() > Duration::from_secs(1) && log.stats().written > 0 => {
                 let old = set.primary().await;
                 match how {
                     "killed" => {
@@ -226,7 +228,7 @@ async fn outlives_the_primary(how: &str) {
                 break;
             }
             Some(at) => assert!(at.elapsed() < RECOVERY, "{:?}", log.stats()),
-            None => {}
+            None => assert!(start.elapsed() < RECOVERY, "{:?}", log.stats()),
         }
     }
     log.close().await;

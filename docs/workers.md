@@ -12,7 +12,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-goichi = { version = "0.0.24", features = ["workers"] }
+goichi = { version = "0.0.25", features = ["workers"] }
 worker = { version = "0.10", features = ["http"] }
 serde_json = "1"
 

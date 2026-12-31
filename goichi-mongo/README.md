@@ -11,8 +11,8 @@ It needs MongoDB 4.4 or later.
 
 ```toml
 [dependencies]
-goichi = "0.0.24"
-goichi-mongo = "0.0.1"
+goichi = "0.0.25"
+goichi-mongo = "0.0.2"
 mongodb = "3.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```

@@ -1,6 +1,6 @@
 [package]
 name = "goichi-mongo"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.89"
 description = "Writes the request log of goichi to MongoDB"
@@ -14,7 +14,7 @@ categories = ["web-programming::http-server", "database"]
 all-features = true
 
 [dependencies]
-goichi = { version = "0.0.24", path = ".." }
+goichi = { version = "0.0.25", path = ".." }
 mongodb = { version = "3.10.0", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls-aws-lc"] }
 
 [dev-dependencies]

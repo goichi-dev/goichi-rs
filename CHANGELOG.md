@@ -8,6 +8,8 @@ While the version is `0.0.x`, any release may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.0.25] - 2026-12-31
+
 ### Security
 
 - `Cors` asked `allow_origin_fn` about any text in `Origin`, and sent it back when the function allowed it. A check by pattern or
