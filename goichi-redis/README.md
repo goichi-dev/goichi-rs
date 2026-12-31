@@ -23,8 +23,8 @@ and messages. Redis expires every key by itself.
 
 ```toml
 [dependencies]
-goichi = "0.0.24"
-goichi-redis = "0.0.16"
+goichi = "0.0.25"
+goichi-redis = "0.0.17"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -80,7 +80,7 @@ against the authorities of the system, or against your own with
 `redis::Client::build_with_tls`:
 
 ```toml
-goichi-redis = { version = "0.0.16", features = ["tls"] }
+goichi-redis = { version = "0.0.17", features = ["tls"] }
 ```
 
 An app that has a second crypto provider of `rustls` in its dependencies chooses one
@@ -92,7 +92,7 @@ With the feature `sentinel` the stores and the `Broker` follow a failover. Give
 them a `sentinel::Connection`:
 
 ```toml
-goichi-redis = { version = "0.0.16", features = ["sentinel"] }
+goichi-redis = { version = "0.0.17", features = ["sentinel"] }
 ```
 
 ```rust

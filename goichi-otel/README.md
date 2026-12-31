@@ -8,8 +8,8 @@ proxied upstreams. Names and attributes are those of the module `otel` of goichi
 
 ```toml
 [dependencies]
-goichi = "0.0.24"
-goichi-otel = "0.0.5"
+goichi = "0.0.25"
+goichi-otel = "0.0.6"
 opentelemetry = "0.33"
 opentelemetry_sdk = "0.33"
 opentelemetry-otlp = "0.33"
