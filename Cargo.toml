@@ -62,7 +62,7 @@ web-time = { version = "1.1.0", optional = true }
 worker = { version = "0.10.0", features = ["http", "queue"], optional = true }
 
 [dev-dependencies]
-buffa = "0.9.2"
+buffa = "0.10.0"
 async-graphql = "7.2.1"
 bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
