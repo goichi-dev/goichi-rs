@@ -113,10 +113,10 @@ already trusts. goichi-rs adds the layer on top.
 
 [goichi-bench](https://github.com/goichi-dev/goichi-bench#go-and-rust-goichi-goichi-rs-and-axum)
 measures goichi-rs against axum and the Go goichi on the same six REST routes.
-On its 2026-12-05 run goichi-rs was level with axum on most routes, about 8%
-ahead on three path parameters and on a JSON request body, and about 4% behind
-on a bare static route, while setting security headers on every response that
-axum does not. It spent 7–17% less server CPU per request than goichi.
+On its 2027-01-01 run (40 rounds, goichi-rs 0.0.25) goichi-rs spent 4–7% more server CPU
+per request than axum on four routes, and 3% less on three path parameters and
+6% less on a JSON request body, while setting security headers on every response that
+axum does not. It spent 6–11% more than goichi (Go) on five routes and the same on the sixth.
 
 ## Redis
 
